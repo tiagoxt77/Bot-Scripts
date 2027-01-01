@@ -1,6 +1,6 @@
 # Bot
 
-Projeto de script em Lua para Roblox. Etapa atual: **UI v0.7.0**.
+Projeto de script em Lua para Roblox. Etapa atual: **UI v0.8.0**.
 
 ## Loadstring
 
@@ -36,10 +36,23 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/tiagoxt77/Bot-Scripts
   sem arrasto (`Activated` com guarda), slider com trava de direção
   (vertical rola sem mudar o valor, horizontal ajusta, toque aplica
   ao soltar), scrollbar visível com calha fora da alça de resize
-- Ícones redesenhados com traço único (casa, grade, engrenagem,
-  batimento, sinal, pin de mapa, chip e botões da janela)
-- Componentes: label, botão, toggle, slider (passo decimal opcional)
-  e notificações (toast que não expira com a janela escondida)
+- **Grade maximizada (v0.8.0):** Módulos/Configurações por
+  segmentos de seção, slider também empacota em 2 colunas, item
+  ímpar sozinho ocupa a linha inteira (nunca meia largura com
+  vazio), alturas uniformes e stretch-to-fill com teto — sem
+  metade inferior vazia no maximizado
+- **Configurações reais:** sombra, botão flutuante, velocidade
+  das animações, transparência da janela, escala da UI
+  (85–115%), notificações, centralizar (funciona maximizado),
+  tamanho padrão e restaurar configurações
+- **Ícones v2 (grade 24, padrão Lucide):** traço único com
+  pontas/junções redondas, geometria calculada e peso óptico
+  igual em 16–24px; logo "B" desenhado (sem fonte), também no
+  botão flutuante; Sistema com ícones semânticos (bot, servidor,
+  memória, monitor, relógio, aparelho)
+- Componentes: label, note/info, botão, toggle, slider (passo
+  decimal opcional) e notificações (toast que não expira com a
+  janela escondida)
 - Multi-touch seguro: só o dedo que começou o arrasto move/encerra;
   girar a tela funciona em qualquer estado (inclusive minimizado +
   maximizado e escondido)
@@ -49,6 +62,35 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/tiagoxt77/Bot-Scripts
 - Reexecutar o loadstring limpa a cópia anterior
 
 ## Changelog
+
+### v0.8.0
+
+Grade maximizada refeita, configurações reais e ícones v2.
+
+- **Grade:** segmentos por seção; packable = toggle/botão/slider/
+  info; órfão ocupa a linha inteira; colunas pela largura real da
+  grade (≥520 = 2); alturas uniformes por linha (bloco centrado);
+  respiro antes de seção; stretch-to-fill com teto por linha
+  (12/14/16/20) acaba com o vazio em tela alta/PC sem inchar o
+  celular maximizado (lá rola). `item.layout` idempotente (2 passes).
+- **Configurações novas reais** (sessão): botão flutuante
+  liga/desliga (com aviso forçado), transparência da janela
+  0–40%, escala da UI 85–115% (debounce, não muda sidebar/colunas),
+  notificações liga/desliga (erro/aviso forçado continua),
+  tamanho padrão e restaurar configurações; centralizar
+  maximizado restaura centralizado. Módulos sem módulo falso:
+  "Nenhum módulo ainda", exemplos pareados (slider decimal) e
+  atalhos/uso. Componente novo `tab:AddNote`.
+- **Ícones v2:** grade 24, traço 2.0 (piso físico 1.5px),
+  segmento com +traço p/ ponta centrada no extremo, engrenagem
+  com dentes regulares 2.5, pin tangente, restaurar com oclusão
+  que acompanha o hover, novos bot/server/memory/monitor/info e
+  genérico losango; logo B desenhado na titlebar e na pill
+  flutuante/emergência (88×32); toast com ícone info; chips com
+  ponto de status; dots de resize com hover; barras unificadas.
+- **Testes:** mock com cenários grade v0.8.0 (órfão/par/seção/
+  compacto) e configurações reais (cada uma muda estado), suíte
+  inteira verde. Runtime no celular: aguardando print.
 
 ### v0.7.0
 

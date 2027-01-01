@@ -1,7 +1,38 @@
 --[[
-	Bot — UI v0.7.0
+	Bot — UI v0.8.0
 	Tema preto e branco, janela arrastável e redimensionável,
 	minimizar / maximizar / fechar, animações e transições.
+
+	v0.8.0 — grade maximizada refeita + ícones v2:
+		- Módulos/Configurações maximizados sem item órfão em meia
+		  largura: a grade é por segmento de seção, slider também
+		  empacota em 2 colunas e o item ímpar sozinho na linha
+		  ocupa a linha inteira; alturas uniformes por linha
+		  (bases alinhadas) e stretch-to-fill com teto acaba com
+		  a metade inferior vazia em tela alta/PC sem inchar os
+		  cards no celular (lá o conteúdo rola, como deve ser)
+		- Configurações reais novas (persistem na sessão):
+		  botão flutuante liga/desliga, transparência da janela,
+		  escala da UI (85-115%), notificações liga/desliga,
+		  tamanho padrão e restaurar configurações; centralizar
+		  agora funciona também maximizado (restaura centralizado)
+		- Módulos honesto: saem os "Módulo exemplo" falsos; entra
+		  aviso "Nenhum módulo ainda", exemplos pareados (incl.
+		  slider decimal) e seção de atalhos/uso
+		- Todos os ícones refeitos na grade 24 (padrão Lucide):
+		  traço único 2.0 com pontas/junções redondas de verdade
+		  (segmento ganha +traço p/ a ponta centrar no extremo),
+		  geometria calculada (engrenagem com 8 dentes regulares,
+		  pin tangente à ponta, restaurar com oclusão), peso
+		  óptico igual e piso de traço p/ 16px não sumir; novos
+		  ícones semânticos no Sistema (bot, servidor, memória,
+		  monitor, relógio, aparelho) acabam com a duplicação
+		- Logo "B" desenhado com Frames (sem depender de fonte),
+		  também no botão flutuante/emergência (pill 88x32);
+		  toast ganha ícone de informação; chips da capa ganham
+		  ponto de status; dots de resize com hover; barras de
+		  seção/aba/toast unificadas (3px, canto 1.5)
+		- Componente novo tab:AddNote(título, descrição, opts)
 
 	v0.7.0 — responsivo de verdade (proporção ao maximizar):
 		- Sistema de escala por breakpoints (Compacto/Normal/
@@ -233,7 +264,9 @@
 		local tab = Bot:CreateTab("Nome", "home") --> objeto aba (ou nil se fechado)
 		                                          ícone opcional: "home", "grid",
 		                                          "settings" (ou { Name=, Icon= })
-		tab:AddLabel("Texto")                    --> Frame do rótulo
+		tab:AddLabel("Texto")                    --> Frame do rótulo de seção
+		tab:AddNote("Título", "Descrição")       --> card de aviso (linha inteira);
+			{ Pack = true } empacota em 2 colunas; título nil = só texto
 		tab:AddButton("Texto", function() end)   --> TextButton "Executar"
 		local t = tab:AddToggle("Texto", false, function(state) end)
 			t.Get() / t:Get()                    --> boolean
@@ -354,7 +387,7 @@ end)
 
 local CONFIG = {
 	Name = "Bot",
-	Version = "v0.7.0",
+	Version = "v0.8.0",
 	Width = 560,
 	Height = 360,
 	MinWidth = 340,
@@ -394,7 +427,7 @@ local TOKEN_ANCHORS = {
 		sysLabel = 11, sysValue = 12, statTitle = 11, statValue = 20,
 		coverCap = 150, coverInset = 8, mapNameFont = 15, chipH = 20,
 		chipFont = 10, infoFont = 11, compH = 38, sliderH = 54,
-		compFont = 12, switchW = 44, switchH = 24 },
+		compFont = 12, switchW = 44, switchH = 24, stretchCap = 12 },
 	{ s = 1.00, titleBarH = 42, logo = 24, titleFont = 15,
 		versionFont = 10, winBtn = 32, sidebarPad = 10, tabH = 40,
 		tabIcon = 20, tabFont = 13, tabGap = 6, pad = 12, gap = 8,
@@ -403,16 +436,16 @@ local TOKEN_ANCHORS = {
 		sysLabel = 12, sysValue = 12, statTitle = 11, statValue = 22,
 		coverCap = 180, coverInset = 8, mapNameFont = 17, chipH = 20,
 		chipFont = 10, infoFont = 12, compH = 40, sliderH = 58,
-		compFont = 13, switchW = 48, switchH = 26 },
+		compFont = 13, switchW = 48, switchH = 26, stretchCap = 14 },
 	{ s = 1.10, titleBarH = 44, logo = 26, titleFont = 16,
 		versionFont = 11, winBtn = 34, sidebarPad = 12, tabH = 44,
 		tabIcon = 22, tabFont = 14, tabGap = 8, pad = 10, gap = 10,
-		radius = 12, sectionH = 16, sectionFont = 12, profileH = 88,
+		radius = 12, sectionH = 18, sectionFont = 12, profileH = 88,
 		avatar = 72, nameFont = 20, nickFont = 14, uidFont = 12,
 		sysLabel = 11, sysValue = 13, statTitle = 12, statValue = 26,
 		coverCap = 104, coverInset = 8, mapNameFont = 18, chipH = 22,
 		chipFont = 11, infoFont = 12, compH = 44, sliderH = 62,
-		compFont = 14, switchW = 52, switchH = 28 },
+		compFont = 14, switchW = 52, switchH = 28, stretchCap = 16 },
 	{ s = 1.30, titleBarH = 54, logo = 32, titleFont = 19,
 		versionFont = 12, winBtn = 40, sidebarPad = 14, tabH = 52,
 		tabIcon = 24, tabFont = 16, tabGap = 8, pad = 18, gap = 18,
@@ -421,7 +454,7 @@ local TOKEN_ANCHORS = {
 		sysLabel = 13, sysValue = 17, statTitle = 13, statValue = 42,
 		coverCap = 240, coverInset = 10, mapNameFont = 24, chipH = 26,
 		chipFont = 12, infoFont = 14, compH = 52, sliderH = 72,
-		compFont = 16, switchW = 60, switchH = 32 },
+		compFont = 16, switchW = 60, switchH = 32, stretchCap = 20 },
 }
 
 local function responsiveMode(w, h)
@@ -435,6 +468,11 @@ local function responsiveMode(w, h)
 	return "wideHigh"
 end
 
+-- Escala da UI (Configurações, 0.85-1.15): multiplica tokens de
+-- tamanho/fonte, nunca sidebarW/gridCap (a grade não muda de
+-- colunas por causa dela). Vive fora dos tokens p/ tokensFor ler.
+local uiScale = 1
+
 local function tokensFor(w, h)
 	local s = math.clamp(0.75 * (h / 360) + 0.25 * (w / 560), 0.88, 1.30)
 	s = math.floor(s / 0.02 + 0.5) * 0.02
@@ -447,7 +485,7 @@ local function tokensFor(w, h)
 		or mode == "wideLow" and 3 or 4
 	local a = TOKEN_ANCHORS[anchorIndex]
 	local t = { mode = mode, s = s, wide = anchorIndex >= 3,
-		columns = anchorIndex >= 3 and 2 or 1 }
+		columns = 1, uiScale = uiScale }
 	for key, value in pairs(a) do
 		if key ~= "s" then
 			t[key] = value
@@ -460,10 +498,29 @@ local function tokensFor(w, h)
 	t.avatar = math.floor(t.avatar * breathe + 0.5)
 	t.nameFont = math.floor(t.nameFont * breathe + 0.5)
 	t.statValue = math.floor(t.statValue * breathe + 0.5)
+	-- Escala da UI: tamanhos/fontes respiram ±15%; sidebar e teto
+	-- da grade ficam (senão a escala mudaria as colunas).
+	if uiScale ~= 1 then
+		for key, value in pairs(t) do
+			if type(value) == "number" and key ~= "s"
+				and key ~= "uiScale" then
+				t[key] = math.floor(value * uiScale + 0.5)
+			end
+		end
+		-- Holders de ícone pares: traço de 1.5px em meio-pixel borra.
+		for _, key in ipairs({ "logo", "tabIcon", "winBtn" }) do
+			t[key] = math.max(14, math.floor(t[key] / 2 + 0.5) * 2)
+		end
+	end
 	t.padR = t.pad + 8 -- calha da scrollbar fora da alça de resize
 	t.gridCap = t.wide and 884 or 616
 	t.sidebarW = w < 400 and math.max(72, math.floor(w * 0.38 + 0.5))
 		or math.clamp(math.floor(w * 0.19 + 0.5), 148, 216)
+	-- Colunas pela largura REAL da grade (v0.8.0), não pelo modo:
+	-- Normal largo ganha 2 colunas; compacto empilha como sempre.
+	local gridW = math.max(80, math.min(
+		w - t.sidebarW - t.pad - t.padR - 8, t.gridCap))
+	t.columns = gridW >= 520 and 2 or 1
 	return t
 end
 
@@ -486,6 +543,8 @@ local THEME = {
 
 local animSpeed = 1 -- multiplicador de duração (ajustável em Configurações)
 local shadowEnabled = true
+local floatEnabled = true -- botão flutuante (Configurações)
+local notificationsEnabled = true -- toasts comuns (Configurações)
 
 local state = {
 	minimized = false,
@@ -918,12 +977,21 @@ local function addPressScale(button)
 end
 
 -- Ícones de linha desenhados com Frames (sem glifo de fonte, sem imagem).
--- Caixa de desenho 20x20, origem no centro, x p/ direita, y p/ baixo.
--- Traço único T = 1.8 na caixa 20; tudo escala por size/20.
--- buildIcon(holder, kind, size) -> setIconColor(color, instant)
--- size opcional: sem ele, usa holder.AbsoluteSize.X (20 aba, 18
--- dashboard, 16 botões da janela); passe explícito p/ determinismo.
-local function buildIcon(holder, kind, size)
+-- Sistema v2 (v0.8.0): grade de desenho 24x24, origem no canto
+-- superior esquerdo, centro (12,12), padrão Lucide/Feather: traço
+-- único T = 2.0 com pontas/junções redondas, área segura 2..22,
+-- coordenadas = linha central do traço. Espessura física
+-- Tpx = max(1.5, 2.0*k): o piso segura o 16px sem mover a linha
+-- central. Exceções deliberadas: dentes da engrenagem 2.5 (lóbulo
+-- sólido; 2.0 lê como sol em 16px) e logo B 2.8 (peso de marca).
+-- buildIcon(holder, kind, size, bgColor) -> setIconColor(color,
+-- instant, bgColor). bgColor é a cor atrás do ícone: só o
+-- "restore" usa (oclusão do quadrado da frente sobre o de trás);
+-- quem muda o fundo no hover passa a cor nova junto.
+-- size opcional: sem ele, usa holder.AbsoluteSize.X; passe
+-- explícito p/ determinismo. Holders sempre pares (16/18/20/22/
+-- 24/30): traço de 1.5px centrado em meio-pixel borra.
+local function buildIcon(holder, kind, size, bgColor)
 	local old = {}
 	for _, child in ipairs(holder:GetChildren()) do
 		table.insert(old, child)
@@ -938,176 +1006,281 @@ local function buildIcon(holder, kind, size)
 		size = (ok and absX and absX > 0) and absX or 20
 	end
 	local atan2 = math.atan2 or math.atan
-	local k = size / 20
-	local T = 1.8 * k
-	local parts = {} -- { obj = ..., isStroke = bool }
+	local k = size / 24
+	local Tpx = math.max(1.5, 2.0 * k)
+	local parts = {} -- { obj, isStroke, isOccluder }
 
-	-- Retângulo (coordenadas na caixa 20), canto arredondado radius
-	local function bar(w, h, x, y, rotation, radius)
+	-- Segmento pill entre dois pontos da grade: Size ganha +Tpx p/
+	-- as pontas redondas centrarem EXATAMENTE nos extremos (sem
+	-- isso cada segmento encurta T/2 por ponta e a junção abre).
+	local function seg(x1, y1, x2, y2, t)
+		local thick = t and math.max(1.8, t * k) or Tpx
+		local dx, dy = x2 - x1, y2 - y1
+		local dist = math.sqrt(dx * dx + dy * dy)
 		local f = create("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.5, (x or 0) * k, 0.5, (y or 0) * k),
-			Size = UDim2.fromOffset(w * k, h * k),
-			Rotation = rotation or 0,
+			Position = UDim2.new(0.5, ((x1 + x2) / 2 - 12) * k,
+				0.5, ((y1 + y2) / 2 - 12) * k),
+			Size = UDim2.fromOffset(dist * k + thick, thick),
+			Rotation = math.deg(atan2(dy, dx)),
 			BackgroundColor3 = THEME.Text,
 			BorderSizePixel = 0,
 			Active = false,
 			ZIndex = 6,
 		}, holder)
-		corner(f, (radius or 0.9) * k)
+		corner(f, thick / 2)
 		table.insert(parts, { obj = f, isStroke = false })
 		return f
 	end
 
-	-- Segmento de linha entre dois pontos: pill de espessura T com
-	-- pontas redondas; junções entre segmentos viram cantos redondos.
-	local function seg(x1, y1, x2, y2)
-		local dx, dy = x2 - x1, y2 - y1
-		local len = math.sqrt(dx * dx + dy * dy)
-		return bar(len, 1.8, (x1 + x2) / 2, (y1 + y2) / 2,
-			math.deg(atan2(dy, dx)), 0.9)
-	end
-
-	-- Contorno retangular: w/h são a caixa da LINHA CENTRAL do traço
-	-- (UIStroke centrado na borda); radius = raio da linha central.
-	local function box(w, h, x, y, radius)
+	-- Contorno: w/h = caixa da LINHA CENTRAL (UIStroke centrado na
+	-- borda). Se o cliente não tiver BorderStrokePosition=Center,
+	-- compensa Size/canto p/ a linha central não deslocar Tpx/2.
+	local function box(w, h, cx, cy, radius)
 		local f = create("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.5, (x or 0) * k, 0.5, (y or 0) * k),
+			Position = UDim2.new(0.5, (cx - 12) * k,
+				0.5, (cy - 12) * k),
 			Size = UDim2.fromOffset(w * k, h * k),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Active = false,
 			ZIndex = 6,
 		}, holder)
-		corner(f, (radius or 1.6) * k)
-		local s = create("UIStroke", {
+		local c = corner(f, radius * k)
+		local strokeObj = create("UIStroke", {
 			Color = THEME.Text,
-			Thickness = T,
+			Thickness = Tpx,
 			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 		}, f)
 		pcall(function()
-			s.BorderStrokePosition = Enum.BorderStrokePosition.Center
+			strokeObj.BorderStrokePosition =
+				Enum.BorderStrokePosition.Center
 		end)
-		table.insert(parts, { obj = s, isStroke = true })
+		local position = nil
+		pcall(function()
+			position = strokeObj.BorderStrokePosition
+		end)
+		if position == Enum.BorderStrokePosition.Outer then
+			f.Size = UDim2.fromOffset(w * k - Tpx, h * k - Tpx)
+			c.CornerRadius = UDim.new(0,
+				math.max(0, radius * k - Tpx / 2))
+		elseif position == Enum.BorderStrokePosition.Inner then
+			f.Size = UDim2.fromOffset(w * k + Tpx, h * k + Tpx)
+			c.CornerRadius = UDim.new(0, radius * k + Tpx / 2)
+		end
+		table.insert(parts, { obj = strokeObj, isStroke = true })
 		return f
 	end
 
-	-- Anel: contorno circular de diâmetro d (linha central)
-	local function ring(d, x, y)
-		return box(d, d, x, y, d / 2)
+	local function ring(d, cx, cy)
+		return box(d, d, cx, cy, d / 2)
 	end
 
 	-- Disco sólido de diâmetro d
-	local function dot(d, x, y)
-		return bar(d, d, x, y, 0, d / 2)
+	local function dot(d, cx, cy)
+		local f = create("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, (cx - 12) * k,
+				0.5, (cy - 12) * k),
+			Size = UDim2.fromOffset(d * k, d * k),
+			BackgroundColor3 = THEME.Text,
+			BorderSizePixel = 0,
+			Active = false,
+			ZIndex = 6,
+		}, holder)
+		corner(f, d * k / 2)
+		table.insert(parts, { obj = f, isStroke = false })
+		return f
 	end
 
-	-- Arco de raio r (linha central) de a0 a a1 graus (y p/ baixo:
-	-- ponto = centro + r*(cos, sin)), em n segmentos pill.
-	local function arc(cx, cy, r, a0, a1, n)
+	-- Arco (elíptico) de a0 a a1 graus, y p/ baixo, em n segmentos.
+	local function arcell(cx, cy, rx, ry, a0, a1, n, t)
 		local px, py
 		for i = 0, n do
 			local a = math.rad(a0 + (a1 - a0) * i / n)
-			local x, y = cx + r * math.cos(a), cy + r * math.sin(a)
+			local x = cx + rx * math.cos(a)
+			local y = cy + ry * math.sin(a)
 			if px then
-				seg(px, py, x, y)
+				seg(px, py, x, y, t)
 			end
 			px, py = x, y
 		end
 	end
+	local function arc(cx, cy, r, a0, a1, n, t)
+		arcell(cx, cy, r, r, a0, a1, n, t)
+	end
+
+	-- Caixa sólida de oclusão (restore): cobre até a borda externa
+	-- do traço da caixa da frente, na cor do fundo atrás do ícone.
+	local function fillbox(w, h, cx, cy, radius)
+		local f = create("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, (cx - 12) * k,
+				0.5, (cy - 12) * k),
+			Size = UDim2.fromOffset((w + 2) * k, (h + 2) * k),
+			BackgroundColor3 = bgColor or THEME.Surface,
+			BorderSizePixel = 0,
+			Active = false,
+			ZIndex = 6,
+		}, holder)
+		corner(f, (radius + 1) * k)
+		table.insert(parts, { obj = f, isOccluder = true })
+		return f
+	end
 
 	if kind == "home" then
-		-- Casa: telhado 39°, paredes, porta em U invertido
-		seg(0, -7.5, -7.6, -1.3)
-		seg(0, -7.5, 7.6, -1.3)
-		seg(-7.6, -1.3, -7.6, 7.5)
-		seg(7.6, -1.3, 7.6, 7.5)
-		seg(-7.6, 7.5, 7.6, 7.5)
-		seg(-2.6, 1.1, -2.6, 7.5)
-		seg(2.6, 1.1, 2.6, 7.5)
-		seg(-2.6, 1.1, 2.6, 1.1)
+		-- Casa: telhado, paredes, piso e porta em U invertido
+		seg(12, 3.1, 3.1, 10)
+		seg(12, 3.1, 20.9, 10)
+		seg(5.2, 8.8, 5.2, 20.9)
+		seg(18.8, 8.8, 18.8, 20.9)
+		seg(5.2, 20.9, 18.8, 20.9)
+		seg(9.6, 14.2, 9.6, 20.9)
+		seg(14.4, 14.2, 14.4, 20.9)
+		seg(9.6, 14.2, 14.4, 14.2)
 	elseif kind == "grid" then
-		-- Grade 2x2: células 6.0, centros +-4.6, respiro visual 1.4
-		for _, cy in ipairs({ -4.6, 4.6 }) do
-			for _, cx in ipairs({ -4.6, 4.6 }) do
-				box(6.0, 6.0, cx, cy, 1.0)
+		-- Grade 2x2: células 7x7, centros 6.5/17.5
+		for _, cy in ipairs({ 6.5, 17.5 }) do
+			for _, cx in ipairs({ 6.5, 17.5 }) do
+				box(7, 7, cx, cy, 1.8)
 			end
 		end
 	elseif kind == "settings" then
-		-- Engrenagem: anel externo, 8 dentes radiais, furo central
-		ring(11.8, 0, 0)
+		-- Engrenagem: anel externo, 8 dentes radiais regulares
+		-- (r 6.4->9.0 a cada 45° do topo), furo central
+		ring(13.6, 12, 12)
 		for i = 0, 7 do
 			local a = math.rad(i * 45)
-			bar(2.7, 3.5, 6.75 * math.sin(a), -6.75 * math.cos(a),
-				i * 45, 0.55)
+			seg(12 + 6.4 * math.sin(a), 12 - 6.4 * math.cos(a),
+				12 + 9.0 * math.sin(a), 12 - 9.0 * math.cos(a), 2.5)
 		end
-		ring(5.2, 0, 0)
+		ring(5.6, 12, 12)
 	elseif kind == "pulse" then
 		-- Batimento (FPS)
 		local pts = {
-			{ -7.6, 0 }, { -5.0, 0 }, { -2.4, -6.6 },
-			{ 2.4, 6.6 }, { 5.0, 0 }, { 7.6, 0 },
+			{ 2.8, 12 }, { 7.2, 12 }, { 9.8, 5.2 },
+			{ 14.2, 18.8 }, { 16.8, 12 }, { 21.2, 12 },
 		}
 		for i = 1, #pts - 1 do
 			seg(pts[i][1], pts[i][2], pts[i + 1][1], pts[i + 1][2])
 		end
 	elseif kind == "signal" then
-		-- Barras crescentes (ping), base comum em y = 7.0
-		local tops = { 2.2, -0.9, -4.0, -7.0 }
-		for i, x in ipairs({ -7.2, -2.4, 2.4, 7.2 }) do
-			seg(x, tops[i], x, 7.0)
+		-- Barras crescentes (ping), base comum em y = 20.4
+		local tops = { 15.6, 12.4, 9.2, 6.0 }
+		for i, x in ipairs({ 4.8, 9.6, 14.4, 19.2 }) do
+			seg(x, tops[i], x, 20.4)
 		end
 	elseif kind == "map" then
-		-- Pin: arco de 269.4° entre os pontos de tangência
-		-- (+-4.55, 3.15) do círculo r=6.4 em (0,-1.35) com a
-		-- ponta (0,7.75) — sem arco inferior dentro do V.
-		arc(0, -1.35, 6.4, 44.68, -224.68, 24)
-		seg(-4.55, 3.15, 0, 7.75)
-		seg(4.55, 3.15, 0, 7.75)
-		dot(3.6, 0, -1.35)
+		-- Pin: arco tangente à ponta (sem arco inferior dentro
+		-- do V) + anel central (dot sólido pesava em 16px)
+		arc(12, 10.2, 6.6, 36.11, -216.11, 24)
+		seg(6.67, 14.09, 12, 21.4)
+		seg(17.33, 14.09, 12, 21.4)
+		ring(5.6, 12, 10.2)
 	elseif kind == "cpu" then
-		-- Chip (sistema): corpo, núcleo e 3 pinos por lado
-		box(13.2, 13.2, 0, 0, 1.6)
-		box(5.6, 5.6, 0, 0, 1.0)
-		for _, off in ipairs({ -3.6, 0, 3.6 }) do
-			bar(1.8, 2.8, off, -7.4, 0, 0.5)
-			bar(1.8, 2.8, off, 7.4, 0, 0.5)
-			bar(2.8, 1.8, -7.4, off, 0, 0.5)
-			bar(2.8, 1.8, 7.4, off, 0, 0.5)
+		-- Chip (executor/sistema): corpo, núcleo, 2 pinos/lado
+		box(14.4, 14.4, 12, 12, 2.2)
+		box(6.0, 6.0, 12, 12, 1.6)
+		for _, off in ipairs({ 9.1, 14.9 }) do
+			seg(off, 3.0, off, 5.4)
+			seg(off, 18.6, off, 21.0)
+			seg(3.0, off, 5.4, off)
+			seg(18.6, off, 21.0, off)
 		end
 	elseif kind == "user" then
-		ring(7.2, 0, -4.2)
-		arc(0, 7.6, 6.0, 180, 360, 12)
+		ring(7.0, 12, 7.2)
+		arc(12, 24.5, 9.5, -139.28, -40.72, 16)
+		seg(4.8, 18.30, 4.8, 20.8)
+		seg(19.2, 18.30, 19.2, 20.8)
 	elseif kind == "device" then
-		box(10.4, 16.0, 0, 0, 2.4)
-		seg(-2.0, 5.8, 2.0, 5.8)
+		-- Aparelho (plataforma): celular + traço da base
+		box(11.2, 18.4, 12, 12, 2.6)
+		seg(10.2, 18.2, 13.8, 18.2)
 	elseif kind == "clock" then
-		ring(14.8, 0, 0)
-		seg(0, 0, 0, -4.6)
-		seg(0, 0, 3.6, 1.8)
+		-- Relógio (sessão)
+		ring(17.2, 12, 12)
+		seg(12, 12, 12, 7.2)
+		seg(12, 12, 15.4, 13.8)
+	elseif kind == "bot" then
+		-- Robô (Bot): antena, cabeça, olhos, boca
+		dot(3.2, 12, 4.2)
+		seg(12, 5.8, 12, 8.0)
+		box(16.4, 12.8, 12, 14.4, 3.6)
+		dot(2.8, 8.8, 14.0)
+		dot(2.8, 15.2, 14.0)
+		seg(9.8, 17.6, 14.2, 17.6)
+	elseif kind == "server" then
+		-- Servidor: duas unidades com ponto + ventilação
+		for _, cy in ipairs({ 7.2, 16.8 }) do
+			box(16.8, 5.6, 12, cy, 1.8)
+			dot(2.4, 7.4, cy)
+			seg(11.6, cy, 16.2, cy)
+		end
+	elseif kind == "memory" then
+		-- Banco de dados (memória Lua): elipses empilhadas
+		arcell(12, 6.4, 7.6, 2.8, 0, 360, 28)
+		seg(4.4, 6.4, 4.4, 17.6)
+		seg(19.6, 6.4, 19.6, 17.6)
+		arcell(12, 12, 7.6, 2.8, 0, 180, 16)
+		arcell(12, 17.6, 7.6, 2.8, 0, 180, 16)
+	elseif kind == "monitor" then
+		-- Monitor (resolução): tela, pé e base
+		box(17.6, 12.8, 12, 10.4, 2.2)
+		seg(12, 16.8, 12, 20.2)
+		seg(8.2, 20.6, 15.8, 20.6)
+	elseif kind == "info" then
+		-- Informação (toast)
+		ring(16.8, 12, 12)
+		dot(2.6, 12, 8.0)
+		seg(12, 11.6, 12, 16.4)
 	elseif kind == "minimize" then
-		seg(-5.5, 0, 5.5, 0)
+		seg(5.2, 12, 18.8, 12)
 	elseif kind == "plus" then
-		seg(-5.5, 0, 5.5, 0)
-		seg(0, -5.5, 0, 5.5)
+		seg(5.2, 12, 18.8, 12)
+		seg(12, 5.2, 12, 18.8)
 	elseif kind == "maximize" then
-		box(11.6, 11.6, 0, 0, 2.2)
+		box(13.2, 13.2, 12, 12, 2.0)
 	elseif kind == "restore" then
-		box(9.6, 9.6, 2.2, -2.2, 1.8)
-		box(9.6, 9.6, -2.2, 2.2, 1.8)
+		-- Dois quadrados com oclusão: o da frente apaga o traço
+		-- do de trás onde sobrepõe (sem isso vira blob cruzado)
+		box(10.4, 10.4, 14.6, 9.4, 1.8)
+		fillbox(10.4, 10.4, 9.4, 14.6, 1.8)
+		box(10.4, 10.4, 9.4, 14.6, 1.8)
 	elseif kind == "close" then
-		seg(-4.6, -4.6, 4.6, 4.6)
-		seg(-4.6, 4.6, 4.6, -4.6)
+		seg(6.4, 6.4, 17.6, 17.6)
+		seg(6.4, 17.6, 17.6, 6.4)
+	elseif kind == "logoB" then
+		-- Logo B desenhado (traço 2.8, sem fonte): haste, topo,
+		-- barriga superior menor, meio, barriga inferior maior
+		seg(7.6, 5.4, 7.6, 18.6, 2.8)
+		seg(7.6, 5.4, 12.6, 5.4, 2.8)
+		arc(12.6, 8.55, 3.15, -90, 90, 12, 2.8)
+		seg(7.6, 11.7, 13.0, 11.7, 2.8)
+		arc(13.0, 15.15, 3.45, -90, 90, 12, 2.8)
+		seg(7.6, 18.6, 13.0, 18.6, 2.8)
 	else
-		-- Genérico para aba sem ícone conhecido
-		box(13.6, 13.6, 0, 0, 3.0)
-		dot(3.6, 0, 0)
+		-- Genérico p/ aba sem ícone conhecido: losango + ponto
+		-- (caixa+ponto confundia com maximizar)
+		seg(12, 3.6, 20.4, 12)
+		seg(20.4, 12, 12, 20.4)
+		seg(12, 20.4, 3.6, 12)
+		seg(3.6, 12, 12, 3.6)
+		dot(3.2, 12, 12)
 	end
 
-	return function(color, instant)
+	return function(color, instant, newBgColor)
 		for _, part in ipairs(parts) do
-			if instant then
+			if part.isOccluder then
+				if newBgColor then
+					if instant then
+						part.obj.BackgroundColor3 = newBgColor
+					else
+						tween(part.obj, 0.18,
+							{ BackgroundColor3 = newBgColor })
+					end
+				end
+			elseif instant then
 				if part.isStroke then
 					part.obj.Color = color
 				else
@@ -1173,27 +1346,65 @@ local function publishToggle(fn)
 	env.__BotToggle = fn
 end
 
+-- Pill "Bot" (emergência e flutuante): quadrado branco com o logo
+-- B desenhado + texto. Devolve o label p/ o hover inverter a cor.
+local function decorateBotPill(button)
+	local square = create("Frame", {
+		Name = "BotPillLogo",
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 2, 0.5, 0),
+		Size = UDim2.fromOffset(28, 28),
+		BackgroundColor3 = THEME.SurfaceActive,
+		BorderSizePixel = 0,
+		Active = false,
+		ZIndex = 41,
+	}, button)
+	corner(square, 8)
+	local holder = create("Frame", {
+		Name = "BotPillIcon",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Active = false,
+		ZIndex = 42,
+	}, square)
+	buildIcon(holder, "logoB", 28)(THEME.TextDark, true)
+	return create("TextLabel", {
+		Name = "BotPillText",
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 34, 0.5, 0),
+		Size = UDim2.new(1, -38, 1, 0),
+		BackgroundTransparency = 1,
+		Text = CONFIG.Name,
+		TextColor3 = THEME.Text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		BorderSizePixel = 0,
+		Active = false,
+		ZIndex = 41,
+	}, button)
+end
+
 -- Botão de emergência: nasce antes da janela, então mesmo se a
 -- montagem falhar no meio ele fica na tela para mostrar/esconder.
 local emergencyButton = create("TextButton", {
 	Name = "BotEmergencyButton",
 	AnchorPoint = Vector2.new(0.5, 1),
 	Position = UDim2.new(0.5, 0, 1, -14),
-	Size = UDim2.fromOffset(64, 30),
+	Size = UDim2.fromOffset(88, 32),
 	BackgroundColor3 = THEME.Background,
 	BackgroundTransparency = 0.12,
-	Text = "Bot",
-	TextColor3 = THEME.Text,
-	Font = Enum.Font.GothamBold,
-	TextSize = 13,
+	Text = "",
 	AutoButtonColor = false,
 	BorderSizePixel = 0,
 	Active = true,
 	Visible = true,
 	ZIndex = 40,
 }, gui)
-corner(emergencyButton, 15)
+corner(emergencyButton, 16)
 stroke(emergencyButton, 0.75)
+decorateBotPill(emergencyButton)
 emergencyButton.Activated:Connect(function()
 	if toggleWindow then
 		toggleWindow()
@@ -1379,20 +1590,26 @@ local titleBar = create("Frame", {
 	ZIndex = 3,
 }, window)
 
-local logo = create("TextLabel", {
+local logo = create("Frame", {
 	Name = "Logo",
 	Position = UDim2.fromOffset(12, 9),
 	Size = UDim2.fromOffset(24, 24),
 	BackgroundColor3 = THEME.SurfaceActive,
-	Text = "B",
-	TextColor3 = THEME.TextDark,
-	Font = Enum.Font.GothamBlack,
-	TextSize = 14,
 	BorderSizePixel = 0,
 	Active = false,
 	ZIndex = 4,
 }, titleBar)
 local logoCorner = corner(logo, 7)
+local logoIconHolder = create("Frame", {
+	Name = "LogoIcon",
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Active = false,
+	ZIndex = 5,
+}, logo)
+local logoIconSize = 24
+buildIcon(logoIconHolder, "logoB", logoIconSize)(THEME.TextDark, true)
 
 local titleLabel = create("TextLabel", {
 	Name = "Title",
@@ -1456,15 +1673,15 @@ local function windowButton(name, iconKind, order)
 	local entry = { button = button, holder = holder, order = order,
 		kind = iconKind, iconSize = 16, corner = nil }
 	entry.corner = buttonCorner
-	local setIconColor = buildIcon(holder, iconKind, 16)
+	local setIconColor = buildIcon(holder, iconKind, 16, THEME.Surface)
 	entry.setIconColor = function(color, instant)
 		setIconColor(color, instant)
 	end
 	entry.rebuild = function(size)
 		entry.iconSize = size
 		holder.Size = UDim2.fromOffset(size, size)
-		setIconColor = buildIcon(holder, entry.kind, size)
-		setIconColor(THEME.Text, true)
+		setIconColor = buildIcon(holder, entry.kind, size, THEME.Surface)
+		setIconColor(THEME.Text, true, THEME.Surface)
 	end
 	table.insert(windowButtons, entry)
 	addButtonEffects(button, {
@@ -1473,13 +1690,17 @@ local function windowButton(name, iconKind, order)
 		normalTransparency = 0.25,
 		hoverTransparency = 0,
 		onHover = function(hovering)
-			setIconColor(hovering and THEME.TextDark or THEME.Text)
+			-- Fundo inverte no hover: a oclusão do restore acompanha
+			setIconColor(hovering and THEME.TextDark or THEME.Text,
+				nil, hovering and THEME.SurfaceActive or THEME.Surface)
 		end,
 	})
 
 	return button, holder, function(kind)
 		entry.kind = kind
-		setIconColor = buildIcon(holder, kind, entry.iconSize)
+		setIconColor = buildIcon(holder, kind, entry.iconSize,
+			THEME.Surface)
+		setIconColor(THEME.Text, true, THEME.Surface)
 	end
 end
 
@@ -1745,20 +1966,35 @@ local sizeIndicator = create("TextLabel", {
 }, window)
 corner(sizeIndicator, 11)
 
+local resizeDots = {}
 for row = 0, 2 do
 	for col = 0, 2 - row do
 		local dot = create("Frame", {
+			Name = "ResizeDot",
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(1, -5 - col * 6, 1, -5 - row * 6),
-			Size = UDim2.fromOffset(3, 3),
+			Position = UDim2.new(1, -5 - col * 5.8, 1, -5 - row * 5.8),
+			Size = UDim2.fromOffset(3.4, 3.4),
 			BackgroundColor3 = THEME.TextMuted,
 			BorderSizePixel = 0,
 			Active = false,
 			ZIndex = 6,
 		}, resizeHandle)
-		corner(dot, 2)
+		corner(dot, 1.7)
+		table.insert(resizeDots, dot)
 	end
 end
+connect(resizeHandle.MouseEnter, function()
+	for _, dot in ipairs(resizeDots) do
+		tween(dot, 0.15, { BackgroundColor3 = THEME.Text })
+	end
+end)
+local function resetResizeDots()
+	for _, dot in ipairs(resizeDots) do
+		tween(dot, 0.15, { BackgroundColor3 = THEME.TextMuted })
+	end
+end
+connect(resizeHandle.MouseLeave, resetResizeDots)
+registerHoverReset(resetResizeDots)
 
 ----------------------------------------------------------------------
 -- Geometria e estado da janela
@@ -2246,27 +2482,28 @@ local floatButton = create("TextButton", {
 	Name = "BotFloatButton",
 	AnchorPoint = Vector2.new(0.5, 1),
 	Position = UDim2.new(0.5, 0, 1, -14),
-	Size = UDim2.fromOffset(64, 30),
+	Size = UDim2.fromOffset(88, 32),
 	BackgroundColor3 = THEME.Background,
 	BackgroundTransparency = 0.12,
-	Text = "Bot",
-	TextColor3 = THEME.Text,
-	Font = Enum.Font.GothamBold,
-	TextSize = 13,
+	Text = "",
 	AutoButtonColor = false,
 	BorderSizePixel = 0,
 	Active = true,
 	ZIndex = 40,
 }, gui)
-corner(floatButton, 15)
+corner(floatButton, 16)
 stroke(floatButton, 0.75)
+local floatLabel = decorateBotPill(floatButton)
 addButtonEffects(floatButton, {
 	normal = THEME.Background,
 	hover = THEME.SurfaceActive,
 	normalTransparency = 0.12,
 	hoverTransparency = 0,
-	normalText = THEME.Text,
-	hoverText = THEME.TextDark,
+	onHover = function(hovering)
+		tween(floatLabel, 0.18, {
+			TextColor3 = hovering and THEME.TextDark or THEME.Text,
+		})
+	end,
 })
 connectTap(floatButton, function()
 	task.spawn(setVisible, not state.visible)
@@ -2276,7 +2513,7 @@ end, false)
 -- toque escondia a UI). Esconder no celular = minimizar na titlebar;
 -- escondida (RightShift/API), o flutuante é o caminho de volta.
 updateFloatButton = function()
-	floatButton.Visible = not state.visible
+	floatButton.Visible = floatEnabled and not state.visible
 end
 updateFloatButton()
 publishToggle(function()
@@ -2625,7 +2862,7 @@ layoutToasts = function()
 	local vp = viewportSize()
 	-- Largura acompanha a escala; maximizado, sobe p/ não cobrir o
 	-- canto de resize/indicador de tamanho (B12).
-	local targetWidth = math.floor(280 * math.clamp(tokens.s, 0.9, 1.2))
+	local targetWidth = math.floor(280 * math.clamp(tokens.s, 0.9, 1.2) * tokens.uiScale)
 	local width = math.min(targetWidth,
 		math.max(vp.X - 32, math.min(160, vp.X - 16)))
 	local height = math.min(400, math.max(vp.Y - 32, math.min(160, vp.Y - 16)))
@@ -2667,8 +2904,19 @@ local function removeToast(toast)
 	end
 end
 
-local function notify(title, message)
+local function clearToasts()
+	while #activeToasts > 0 do
+		removeToast(activeToasts[1])
+	end
+end
+
+-- force = erro/aviso importante: aparece mesmo com as
+-- notificações desligadas em Configurações.
+local function notify(title, message, force)
 	if state.closed then
+		return
+	end
+	if not notificationsEnabled and not force then
 		return
 	end
 	title = truncateText(title == nil and "Bot" or tostring(title), 60)
@@ -2682,7 +2930,7 @@ local function notify(title, message)
 
 	toastCount = toastCount + 1
 	local holderWidth = toastHolder.Size.X.Offset
-	local textWidth = math.max(holderWidth - 52, 60)
+	local textWidth = math.max(holderWidth - 80, 60)
 	local textHeight = 16
 	pcall(function()
 		textHeight = TextService:GetTextSize(
@@ -2711,24 +2959,36 @@ local function notify(title, message)
 
 	local toastOffset = create("UIPadding", { PaddingLeft = UDim.new(0, 24) }, toast)
 
-	create("Frame", {
+	local toastBar = create("Frame", {
+		Name = "ToastBar",
 		Position = UDim2.fromOffset(0, 12),
-		Size = UDim2.fromOffset(4, height - 24),
+		Size = UDim2.fromOffset(3, height - 24),
 		BackgroundColor3 = THEME.SurfaceActive,
 		BorderSizePixel = 0,
 		Active = false,
 		ZIndex = 21,
 	}, toast)
+	corner(toastBar, 1.5)
+	local toastIcon = create("Frame", {
+		Name = "ToastIcon",
+		Position = UDim2.fromOffset(14, 10),
+		Size = UDim2.fromOffset(18, 18),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Active = false,
+		ZIndex = 21,
+	}, toast)
+	buildIcon(toastIcon, "info", 18)(THEME.TextMuted, true)
 
 	create("TextLabel", {
 		Name = "ToastTitle",
-		Position = UDim2.fromOffset(18, 8),
-		Size = UDim2.new(1, -28, 0, 18),
+		Position = UDim2.fromOffset(40, 8),
+		Size = UDim2.new(1, -50, 0, 18),
 		BackgroundTransparency = 1,
 		Text = title,
 		TextColor3 = THEME.Text,
 		Font = Enum.Font.GothamBold,
-		TextSize = math.floor(13 * math.clamp(tokens.s, 0.92, 1.2)),
+		TextSize = math.floor(13 * math.clamp(tokens.s, 0.92, 1.2) * tokens.uiScale),
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		ZIndex = 21,
@@ -2736,8 +2996,8 @@ local function notify(title, message)
 
 	create("TextLabel", {
 		Name = "ToastMessage",
-		Position = UDim2.fromOffset(18, 27),
-		Size = UDim2.new(1, -28, 0, height - 34),
+		Position = UDim2.fromOffset(40, 27),
+		Size = UDim2.new(1, -50, 0, height - 34),
 		BackgroundTransparency = 1,
 		Text = message,
 		TextColor3 = THEME.TextMuted,
@@ -2938,9 +3198,9 @@ local function linesFor(text, usableWidth, fontSize)
 	return math.max(1, math.min(5, math.ceil(length / charsPerLine)))
 end
 
--- Registro de componentes p/ relayout (B6) e grade 2 colunas:
--- cada item sabe se redesenhar p/ (largura, tokens) e devolve a
--- altura. Label/slider ocupam a linha; toggle/botão empacotam.
+-- Registro de componentes p/ relayout (B6) e grade: cada item
+-- sabe se redesenhar p/ (largura, tokens, alturaForçada?) e
+-- devolve a altura natural. Layout fn idempotente (chamada 2x).
 local function registerItem(tab, kind, card, layoutFn)
 	local item = { kind = kind, card = card, layout = layoutFn }
 	table.insert(tab.Items, item)
@@ -2950,36 +3210,89 @@ local function registerItem(tab, kind, card, layoutFn)
 	return item
 end
 
-local function layoutTabItems(tab, gridW)
+-- Grade v0.8.0 (Módulos/Configurações maximizados sem estranheza):
+-- segmentos por seção; packable = toggle/botão/slider/info (slider
+-- também empacota — linha inteira destoava e quebrava o par);
+-- item ímpar sozinho na linha ocupa a LINHA INTEIRA, nunca meia
+-- largura com vazio ao lado; alturas uniformes por linha (passe 1
+-- natural, passe 2 com altura forçada e bloco centrado); respiro
+-- extra antes de seção; stretch-to-fill com teto por linha mata a
+-- metade inferior vazia em tela alta/PC sem inchar o celular
+-- (conteúdo maior que o viewport => stretch 0 e rola).
+-- item.layout(cardW, tokens, rowH?) precisa ser idempotente:
+-- é chamado 2x por layout (só seta Size/Position/TextSize).
+local PACKABLE = { toggle = true, button = true, slider = true,
+	info = true }
+local function layoutTabItems(tab, gridW, viewportH)
 	if tab.DashboardLayout then
 		tab.DashboardLayout(gridW, tokens)
 		return
 	end
 	local gap = tokens.gap
 	local colW = math.floor((gridW - gap) / 2)
-	local rows = {}
-	local current = nil
-	for _, item in ipairs(tab.Items) do
-		local full = tokens.columns == 1
-			or item.kind == "label" or item.kind == "slider"
-		local cardW = full and gridW or colW
-		local height = item.layout(cardW, tokens)
-		item.card.Size = UDim2.fromOffset(cardW, height)
-		if full then
-			table.insert(rows, { items = { item }, height = height,
-				full = true })
-			current = nil
-		elseif current and #current.items == 1 then
-			table.insert(current.items, item)
-			current.height = math.max(current.height, height)
-			current = nil
+	local col2W = gridW - colW - gap -- 2ª coluna absorve o pixel ímpar
+	local rows, segment = {}, {}
+	local function flush()
+		if tokens.columns == 1 then
+			for _, item in ipairs(segment) do
+				rows[#rows + 1] = { stretch = true,
+					items = { { item, 0, gridW } } }
+			end
 		else
-			current = { items = { item }, height = height }
-			table.insert(rows, current)
+			for i = 1, #segment, 2 do
+				if segment[i + 1] then
+					rows[#rows + 1] = { stretch = true, items = {
+						{ segment[i], 0, colW },
+						{ segment[i + 1], colW + gap, col2W } } }
+				else -- órfão: linha inteira, nunca meia largura
+					rows[#rows + 1] = { stretch = true,
+						items = { { segment[i], 0, gridW } } }
+				end
+			end
+		end
+		segment = {}
+	end
+	for _, item in ipairs(tab.Items) do
+		if PACKABLE[item.kind] then
+			segment[#segment + 1] = item
+		else
+			flush()
+			rows[#rows + 1] = { stretch = item.kind == "note",
+				section = item.kind == "label",
+				items = { { item, 0, gridW } } }
 		end
 	end
-	-- Holders de linha reutilizados (pool): a UIListLayout empilha
-	-- linhas; dentro da linha, posição manual (sem UIGridLayout).
+	flush()
+	-- Passe 1: alturas naturais
+	local total = 0
+	for index, row in ipairs(rows) do
+		row.topExtra = (row.section and index > 1) and gap or 0
+		row.height = 0
+		for _, entry in ipairs(row.items) do
+			row.height = math.max(row.height,
+				entry[1].layout(entry[3], tokens))
+		end
+		total = total + row.height + row.topExtra
+	end
+	total = total + gap * math.max(0, #rows - 1)
+	-- Stretch-to-fill com teto por linha
+	local extra = (viewportH or 0) - tokens.pad * 2 - total
+	if extra >= 8 then
+		local candidates = {}
+		for _, row in ipairs(rows) do
+			if row.stretch then
+				candidates[#candidates + 1] = row
+			end
+		end
+		if #candidates > 0 then
+			local add = math.min(extra / #candidates,
+				tokens.stretchCap or 0)
+			for _, row in ipairs(candidates) do
+				row.height = row.height + add
+			end
+		end
+	end
+	-- Passe 2: altura forçada + holders reutilizados (pool)
 	for index, row in ipairs(rows) do
 		local holder = tab.Rows[index]
 		if not holder then
@@ -2994,12 +3307,14 @@ local function layoutTabItems(tab, gridW)
 		end
 		holder.Visible = true
 		holder.LayoutOrder = index
-		holder.Size = UDim2.fromOffset(gridW, row.height)
-		for col, item in ipairs(row.items) do
+		holder.Size = UDim2.fromOffset(gridW, row.height + row.topExtra)
+		for col, entry in ipairs(row.items) do
+			local item, x, w = entry[1], entry[2], entry[3]
+			item.layout(w, tokens, row.height)
 			item.card.Parent = holder
 			item.card.LayoutOrder = col
-			item.card.Position = UDim2.fromOffset(
-				col == 2 and (colW + gap) or 0, 0)
+			item.card.Position = UDim2.fromOffset(x, row.topExtra)
+			item.card.Size = UDim2.fromOffset(w, row.height)
 		end
 	end
 	for index = #rows + 1, #tab.Rows do
@@ -3015,7 +3330,10 @@ local function applyChrome()
 	logo.Position = UDim2.fromOffset(12,
 		math.floor((tokens.titleBarH - logoSize) / 2))
 	logo.Size = UDim2.fromOffset(logoSize, logoSize)
-	logo.TextSize = math.floor(logoSize * 0.58)
+	if logoIconSize ~= logoSize then
+		logoIconSize = logoSize
+		buildIcon(logoIconHolder, "logoB", logoSize)(THEME.TextDark, true)
+	end
 	logoCorner.CornerRadius = UDim.new(0, math.floor(logoSize * 0.3))
 	local textX = 12 + logoSize + 8
 	local buttonsW = 3 * (tokens.winBtn + 6) + 10
@@ -3119,9 +3437,9 @@ applyResponsive = function(w, h, force)
 	local gridW = math.max(80, math.min(
 		pagesW - nextTokens.pad - nextTokens.padR - 8,
 		nextTokens.gridCap))
-	local key = string.format("%s|%.2f|%d|%d|%d",
+	local key = string.format("%s|%.2f|%d|%d|%d|%.2f",
 		nextTokens.mode, nextTokens.s, nextTokens.sidebarW,
-		math.floor(gridW / 4), math.floor(h / 8))
+		math.floor(gridW / 4), math.floor(h / 8), uiScale)
 	if not force and key == lastResponsiveKey then
 		return -- quantizado: resize manual não refaz layout por px
 	end
@@ -3146,7 +3464,7 @@ applyResponsive = function(w, h, force)
 		if tab.ListLayout then
 			tab.ListLayout.Padding = UDim.new(0, tokens.gap)
 		end
-		layoutTabItems(tab, gridW)
+		layoutTabItems(tab, gridW, h - tokens.titleBarH - 1)
 		if tab.UpdateCanvas then
 			tab.UpdateCanvas()
 		end
@@ -3284,7 +3602,7 @@ function Bot.CreateTab(a, b, c)
 		Active = false,
 		ZIndex = 4,
 	}, button)
-	corner(indicator, 2)
+	corner(indicator, 1.5)
 
 	local page = create("Frame", {
 		Name = name .. "Page",
@@ -3366,7 +3684,7 @@ function Bot.CreateTab(a, b, c)
 	tab.LayoutItems = function()
 		local gridW = lastGridW or math.max(80,
 			list.AbsoluteSize.X - tokens.pad - tokens.padR)
-		layoutTabItems(tab, gridW)
+		layoutTabItems(tab, gridW, list.AbsoluteSize.Y)
 		updateCanvas()
 	end
 
@@ -3394,7 +3712,7 @@ function Bot.CreateTab(a, b, c)
 			Active = false,
 			ZIndex = 3,
 		}, holder)
-		corner(bar, 2)
+		corner(bar, 1.5)
 		local labelText = create("TextLabel", {
 			Name = "SectionLabel",
 			Position = UDim2.fromOffset(10, 0),
@@ -3421,6 +3739,124 @@ function Bot.CreateTab(a, b, c)
 			return height
 		end)
 		return holder
+	end
+
+	-- Aviso/informação (v0.8.0): card passivo título+descrição.
+	-- AddNote("Título", "Descrição") = linha inteira com barra de
+	-- destaque; { Pack = true } = empacota em 2 colunas (info);
+	-- título nil = só texto muted sem card (notetext).
+	function tab.AddNote(a2, b2, c2, d2)
+		local title, description, opts
+		if a2 == tab then
+			title, description, opts = b2, c2, d2
+		else
+			title, description, opts = a2, b2, c2
+		end
+		if state.closed then
+			return nil
+		end
+		local pack = type(opts) == "table"
+			and (opts.Pack == true or opts.pack == true)
+		local kind = title == nil and "notetext"
+			or pack and "info" or "note"
+		local card, cardCorner
+		if kind == "notetext" then
+			tab.NextOrder = tab.NextOrder + 1
+			card = create("Frame", {
+				Name = "NoteText" .. tab.NextOrder,
+				LayoutOrder = tab.NextOrder,
+				Size = UDim2.new(1, 0, 0, 20),
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				Active = false,
+				ZIndex = 3,
+			}, list)
+		else
+			card, cardCorner = newCard(tab, 56)
+		end
+		local bar = nil
+		if kind == "note" then
+			bar = create("Frame", {
+				Name = "NoteBar",
+				Position = UDim2.fromOffset(8, 10),
+				Size = UDim2.fromOffset(3, 36),
+				BackgroundColor3 = THEME.SurfaceActive,
+				BorderSizePixel = 0,
+				Active = false,
+				ZIndex = 4,
+			}, card)
+			corner(bar, 1.5)
+		end
+		local titleLabel = nil
+		if title ~= nil then
+			titleLabel = create("TextLabel", {
+				Name = "NoteTitle",
+				BackgroundTransparency = 1,
+				Text = tostring(title),
+				TextColor3 = THEME.Text,
+				Font = Enum.Font.GothamBold,
+				TextSize = tokens.compFont,
+				TextWrapped = true,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextYAlignment = Enum.TextYAlignment.Top,
+				Active = false,
+				ZIndex = 4,
+			}, card)
+		end
+		local descLabel = create("TextLabel", {
+			Name = "NoteDescription",
+			BackgroundTransparency = 1,
+			Text = tostring(description or ""),
+			TextColor3 = THEME.TextMuted,
+			Font = Enum.Font.Gotham,
+			TextSize = tokens.compFont - 2,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			Active = false,
+			ZIndex = 4,
+		}, card)
+		registerItem(tab, kind, card, function(cardW, tk, rowH)
+			local noteFont = tk.compFont - 2
+			local textX = kind == "note" and (tk.pad + 6)
+				or kind == "info" and tk.pad or 2
+			local usable = cardW - textX - tk.pad
+			if kind == "notetext" then
+				local lines = linesFor(description, cardW - 4, noteFont)
+				local height = lines * math.ceil(noteFont * 1.35) + 4
+				descLabel.Position = UDim2.fromOffset(2,
+					rowH and (rowH - height) / 2 + 2 or 2)
+				descLabel.Size = UDim2.new(1, -4, 0,
+					lines * math.ceil(noteFont * 1.35))
+				descLabel.TextSize = noteFont
+				return height
+			end
+			local titleLines = linesFor(title, usable, tk.compFont)
+			local titleH = titleLines * math.ceil(tk.compFont * 1.25)
+			local descLines = linesFor(description, usable, noteFont)
+			local descH = descLines * math.ceil(noteFont * 1.35)
+			local padY = math.max(8, tk.pad - 2)
+			local height = padY * 2 + titleH + 3 + descH
+			local offsetY = rowH and (rowH - height) / 2 or 0
+			if cardCorner then
+				cardCorner.CornerRadius = UDim.new(0, tk.radius)
+			end
+			if bar then
+				bar.Position = UDim2.fromOffset(8, padY + offsetY)
+				bar.Size = UDim2.fromOffset(3,
+					(rowH or height) - padY * 2)
+			end
+			titleLabel.Position = UDim2.fromOffset(textX,
+				padY + offsetY)
+			titleLabel.Size = UDim2.new(1, -(textX + tk.pad), 0, titleH)
+			titleLabel.TextSize = tk.compFont
+			descLabel.Position = UDim2.fromOffset(textX,
+				padY + offsetY + titleH + 3)
+			descLabel.Size = UDim2.new(1, -(textX + tk.pad), 0, descH)
+			descLabel.TextSize = noteFont
+			return height
+		end)
+		return card
 	end
 
 	function tab.AddButton(a2, b2, c2)
@@ -3462,8 +3898,8 @@ function Bot.CreateTab(a, b, c)
 				task.spawn(callback)
 			end
 		end)
-		registerItem(tab, "button", card, function(cardW, tk)
-			local btnW = math.floor(80 * tk.s)
+		registerItem(tab, "button", card, function(cardW, tk, rowH)
+			local btnW = math.floor(80 * tk.s * tk.uiScale)
 			local btnH = tk.compH - 10
 			local lines = linesFor(text,
 				cardW - btnW - 32, tk.compFont)
@@ -3471,7 +3907,8 @@ function Bot.CreateTab(a, b, c)
 				+ (lines - 1) * math.ceil(tk.compFont * 1.3)
 			cardCorner.CornerRadius = UDim.new(0, tk.radius)
 			label.Position = UDim2.fromOffset(tk.pad, 0)
-			label.Size = UDim2.new(1, -(btnW + tk.pad + 16), 0, height)
+			label.Size = UDim2.new(1, -(btnW + tk.pad + 16), 0,
+				rowH or height)
 			label.TextSize = tk.compFont
 			btn.Position = UDim2.new(1, -8, 0.5, 0)
 			btn.Size = UDim2.fromOffset(btnW, btnH)
@@ -3547,7 +3984,7 @@ function Bot.CreateTab(a, b, c)
 			end
 		end)
 
-		registerItem(tab, "toggle", card, function(cardW, tk)
+		registerItem(tab, "toggle", card, function(cardW, tk, rowH)
 			local lines = linesFor(text,
 				cardW - tk.switchW - 36, tk.compFont)
 			local height = tk.compH
@@ -3555,15 +3992,13 @@ function Bot.CreateTab(a, b, c)
 			cardCorner.CornerRadius = UDim.new(0, tk.radius)
 			label.Position = UDim2.fromOffset(tk.pad, 0)
 			label.Size = UDim2.new(1,
-				-(tk.switchW + tk.pad + 14), 0, height)
+				-(tk.switchW + tk.pad + 14), 0, rowH or height)
 			label.TextSize = tk.compFont
 			track.Size = UDim2.fromOffset(tk.switchW, tk.switchH)
-			trackCorner.CornerRadius = UDim.new(0,
-				math.floor(tk.switchH / 2))
+			trackCorner.CornerRadius = UDim.new(0, tk.switchH / 2)
 			local knobSize = tk.switchH - 8
 			knob.Size = UDim2.fromOffset(knobSize, knobSize)
-			knobCorner.CornerRadius = UDim.new(0,
-				math.floor(knobSize / 2))
+			knobCorner.CornerRadius = UDim.new(0, knobSize / 2)
 			knobTravel = tk.switchW - knobSize - 8
 			knobOff = math.floor(knobSize / 2) + 4
 			knob.Position = UDim2.new(0,
@@ -3864,29 +4299,27 @@ function Bot.CreateTab(a, b, c)
 		connect(hit.MouseLeave, resetKnob)
 		registerHoverReset(resetKnob)
 
-		registerItem(tab, "slider", card, function(cardW, tk)
+		registerItem(tab, "slider", card, function(cardW, tk, rowH)
 			local lines = linesFor(text, cardW - 100, tk.compFont)
 			local extra = (lines - 1) * math.ceil(tk.compFont * 1.3)
 			local height = tk.sliderH + extra
+			local offsetY = rowH and (rowH - height) / 2 or 0
 			cardCorner.CornerRadius = UDim.new(0, tk.radius)
-			label.Position = UDim2.fromOffset(tk.pad, 0)
+			label.Position = UDim2.fromOffset(tk.pad, offsetY)
 			label.Size = UDim2.new(1, -(64 + tk.pad + 12), 0, 30 + extra)
 			label.TextSize = tk.compFont
-			valueLabel.Position = UDim2.new(1, -tk.pad, 0, 0)
+			valueLabel.Position = UDim2.new(1, -tk.pad, 0, offsetY)
 			valueLabel.Size = UDim2.fromOffset(64, 30 + extra)
 			valueLabel.TextSize = tk.compFont
-			hit.Position = UDim2.new(0, tk.pad, 0, 27 + extra)
+			hit.Position = UDim2.new(0, tk.pad, 0, 27 + extra + offsetY)
 			hit.Size = UDim2.new(1, -tk.pad * 2, 0, 28)
 			local trackH = math.max(5, math.floor(6 * tk.s))
 			track.Size = UDim2.new(1, 0, 0, trackH)
-			trackCorner.CornerRadius = UDim.new(0,
-				math.floor(trackH / 2))
-			fillCorner.CornerRadius = UDim.new(0,
-				math.floor(trackH / 2))
-			knobBase = math.floor(14 * tk.s)
+			trackCorner.CornerRadius = UDim.new(0, trackH / 2)
+			fillCorner.CornerRadius = UDim.new(0, trackH / 2)
+			knobBase = math.floor(14 * tk.s * tk.uiScale)
 			knob.Size = UDim2.fromOffset(knobBase, knobBase)
-			knobCorner.CornerRadius = UDim.new(0,
-				math.floor(knobBase / 2))
+			knobCorner.CornerRadius = UDim.new(0, knobBase / 2)
 			return height
 		end)
 
@@ -4295,20 +4728,31 @@ local function buildDashboard(homeTab)
 		}, banner)
 		local chipCorner = corner(chip, 10)
 		stroke(chip, 0.8)
+		local dot = create("Frame", {
+			Name = name .. "Dot",
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 10, 0.5, 0),
+			Size = UDim2.fromOffset(5, 5),
+			BackgroundColor3 = THEME.SurfaceActive,
+			BorderSizePixel = 0,
+			Active = false,
+			ZIndex = 5,
+		}, chip)
+		corner(dot, 2.5)
 		local label = dashText(chip, name .. "Text",
-			UDim2.fromOffset(8, 0), UDim2.new(1, -16, 1, 0), text, 10,
+			UDim2.fromOffset(21, 0), UDim2.new(1, -29, 1, 0), text, 10,
 			Enum.Font.GothamBold, THEME.Text,
 			Enum.TextXAlignment.Center)
 		label.ZIndex = 5
 		return chip, label, chipCorner
 	end
 	local mapChip, mapChipText, mapChipCorner =
-		bannerChip("MapChip", 0, 8, 96, "MAPA ATUAL")
+		bannerChip("MapChip", 0, 8, 107, "MAPA ATUAL")
 	local jobId = safe(function()
 		return tostring(game.JobId or "")
 	end, "")
 	local jobChip, jobChipText, jobChipCorner =
-		bannerChip("JobChip", 1, -8, 150,
+		bannerChip("JobChip", 1, -8, 161,
 			jobId ~= "" and ("Servidor: " .. string.sub(jobId, 1, 8) .. "…")
 				or "Servidor: local")
 	local mapName = dashText(banner, "MapName",
@@ -4339,17 +4783,17 @@ local function buildDashboard(homeTab)
 	local sysDefs = {
 		{ key = "executor", label = "Executor", icon = "cpu",
 			value = executorDisplay },
-		{ key = "platform", label = "Plataforma", icon = "signal",
+		{ key = "platform", label = "Plataforma", icon = "device",
 			value = "—" },
-		{ key = "bot", label = "Bot", icon = "grid",
+		{ key = "bot", label = "Bot", icon = "bot",
 			value = CONFIG.Version },
-		{ key = "session", label = "Sessão", icon = "pulse",
+		{ key = "session", label = "Sessão", icon = "clock",
 			value = "00:00" },
-		{ key = "server", label = "Servidor", icon = "map",
+		{ key = "server", label = "Servidor", icon = "server",
 			value = serverDisplay },
-		{ key = "memory", label = "Memória Lua", icon = "pulse",
+		{ key = "memory", label = "Memória Lua", icon = "memory",
 			value = "—" },
-		{ key = "resolution", label = "Resolução", icon = "generic",
+		{ key = "resolution", label = "Resolução", icon = "monitor",
 			value = "—" },
 	}
 	local sysCells = {}
@@ -4520,20 +4964,18 @@ local function buildDashboard(homeTab)
 			-- Chips proporcionais; servidor some em capa estreita
 			-- p/ não sobrepor o chip do mapa (B12).
 			local chipH = tk.chipH
-			local mapChipW = math.min(math.floor(96 * tk.s),
+			local mapChipW = math.min(math.floor(107 * tk.s * tk.uiScale),
 				math.floor(coverW * 0.38))
 			mapChip.Position = UDim2.new(0, 8, 0, 8)
 			mapChip.Size = UDim2.fromOffset(mapChipW, chipH)
-			mapChipCorner.CornerRadius = UDim.new(0,
-				math.floor(chipH / 2))
+			mapChipCorner.CornerRadius = UDim.new(0, chipH / 2)
 			mapChipText.TextSize = tk.chipFont
-			local jobChipW = math.min(math.floor(150 * tk.s),
+			local jobChipW = math.min(math.floor(161 * tk.s * tk.uiScale),
 				math.floor(coverW * 0.48))
 			jobChip.Visible = coverW >= 320
 			jobChip.Position = UDim2.new(1, -8, 0, 8)
 			jobChip.Size = UDim2.fromOffset(jobChipW, chipH)
-			jobChipCorner.CornerRadius = UDim.new(0,
-				math.floor(chipH / 2))
+			jobChipCorner.CornerRadius = UDim.new(0, chipH / 2)
 			jobChipText.TextSize = tk.chipFont
 			mapName.Position = UDim2.new(0, 12, 1, -8)
 			mapName.Size = UDim2.new(1, -24, 0,
@@ -5264,34 +5706,54 @@ local contentOk, contentErr = pcall(function()
 	end
 
 	local modulesTab = Bot:CreateTab("Módulos", "grid")
-	modulesTab:AddLabel("MÓDULOS — EM BREVE")
-	modulesTab:AddToggle("Módulo exemplo 1", false, function() end)
-	modulesTab:AddToggle("Módulo exemplo 2", false, function() end)
-	modulesTab:AddToggle("Módulo exemplo 3", false, function() end)
+	modulesTab:AddLabel("MÓDULOS")
+	modulesTab:AddNote("Nenhum módulo ainda",
+		"Os módulos vão aparecer aqui quando forem adicionados. "
+			.. "Nada nesta aba afeta o jogo por enquanto.")
 	modulesTab:AddLabel("EXEMPLOS DE COMPONENTES")
 	modulesTab:AddButton("Testar notificação", function()
-		Bot:Notify("Bot", "A UI está funcionando.")
+		if notificationsEnabled then
+			Bot:Notify("Bot", "A UI está funcionando.")
+		else
+			notify("Notificações desligadas",
+				"Ative em Configurações para receber avisos.", true)
+		end
 	end)
 	modulesTab:AddToggle("Exemplo de toggle", false, function(stateOn)
 		Bot:Notify("Toggle", stateOn and "Ativado." or "Desativado.")
 	end)
 	modulesTab:AddSlider("Exemplo de slider", 0, 100, 50, function() end)
+	modulesTab:AddSlider("Exemplo decimal", 0, 1, 0.5, function() end,
+		{ Step = 0.1, Format = function(v)
+			return string.format("%.1f", v):gsub("%.", ",")
+		end })
+	modulesTab:AddLabel("ATALHOS E USO")
+	modulesTab:AddNote("Mostrar / esconder",
+		"RightShift ou o botão flutuante Bot.",
+		{ Pack = true })
+	modulesTab:AddNote("Mover / redimensionar",
+		"Arraste a barra de título; bordas e canto redimensionam.",
+		{ Pack = true })
 
 	local settingsTab = Bot:CreateTab("Configurações", "settings")
-	settingsTab:AddLabel("INTERFACE")
-	settingsTab:AddToggle("Sombra da janela", true, function(stateOn)
-		shadowEnabled = stateOn
-		shadowHolder.Visible = stateOn
-		if stateOn and state.visible then
-			setShadowInstant(0)
-			fadeShadow(1, 0.3)
+	local settingsRefs = {}
+
+	-- Centralizar: maximizado, restaura já centralizado no tamanho
+	-- salvo (antes era no-op justamente maximizado).
+	local function centerWindow()
+		if state.closed then
+			return
 		end
-	end)
-	settingsTab:AddSlider("Velocidade das animações (%)", 40, 200, 100, function(value)
-		animSpeed = 100 / value
-	end)
-	settingsTab:AddButton("Centralizar janela", function()
-		if state.maximized or state.animating or state.closed then
+		if state.maximized then
+			local saved = state.savedSize
+				or computeWindowSize(viewportSize())
+			state.savedSize = saved
+			state.savedPosition = centeredPos(saved)
+			maximize()
+			return
+		end
+		if state.animating then
+			pendingWindowAction = centerWindow
 			return
 		end
 		local pos = centeredPos(rootSize())
@@ -5304,7 +5766,117 @@ local contentOk, contentErr = pcall(function()
 			waitAnim(t, token)
 			endAnim(token)
 		end)
+	end
+
+	-- Tamanho padrão: volta ao tamanho calculado p/ a tela,
+	-- centralizado; maximizado, restaura nesse tamanho.
+	local function defaultSizeWindow()
+		if state.closed then
+			return
+		end
+		local size = computeWindowSize(viewportSize())
+		if state.maximized then
+			state.savedSize = size
+			state.savedPosition = centeredPos(size)
+			maximize()
+			return
+		end
+		if state.animating then
+			pendingWindowAction = defaultSizeWindow
+			return
+		end
+		local pos = centeredPos(size)
+		state.restoredHeight = size.Y
+		local targetH = state.minimized
+			and (tokens.titleBarH + 1) or size.Y
+		if applyResponsive then
+			applyResponsive(size.X, size.Y, true)
+		end
+		state.logicalPosition = pos
+		local token = beginAnim()
+		task.spawn(function()
+			local t = tween(root, 0.38, {
+				Position = UDim2.fromOffset(pos.X, pos.Y),
+				Size = UDim2.fromOffset(size.X, targetH),
+			})
+			waitAnim(t, token)
+			endAnim(token)
+		end)
+	end
+
+	-- Escala da UI com debounce: relayoutar sob o dedo do slider
+	-- fazia o card mudar de tamanho durante o arrasto.
+	local uiScaleToken = 0
+	local function applyUiScale(percent)
+		uiScaleToken = uiScaleToken + 1
+		local token = uiScaleToken
+		task.delay(0.25, function()
+			if token ~= uiScaleToken or not alive() then
+				return
+			end
+			uiScale = percent / 100
+			local size = rootSize()
+			if applyResponsive then
+				applyResponsive(size.X, state.minimized
+					and state.restoredHeight or size.Y, true)
+			end
+		end)
+	end
+
+	settingsTab:AddLabel("INTERFACE")
+	settingsRefs.shadow = settingsTab:AddToggle("Sombra da janela",
+		true, function(stateOn)
+			shadowEnabled = stateOn
+			shadowHolder.Visible = stateOn
+			if stateOn and state.visible then
+				setShadowInstant(0)
+				fadeShadow(1, 0.3)
+			end
+		end)
+	settingsRefs.float = settingsTab:AddToggle("Botão flutuante",
+		true, function(stateOn)
+			floatEnabled = stateOn
+			if updateFloatButton then
+				updateFloatButton()
+			end
+			if not stateOn then
+				notify("Botão flutuante desligado",
+					"Para reabrir a janela escondida, use RightShift "
+						.. "ou execute o script de novo.", true)
+			end
+		end)
+	settingsRefs.animSpeed = settingsTab:AddSlider(
+		"Velocidade das animações (%)", 40, 200, 100, function(value)
+			animSpeed = 100 / value
+		end)
+	settingsRefs.transparency = settingsTab:AddSlider(
+		"Transparência da janela (%)", 0, 40, 4, function(value)
+			window.BackgroundTransparency = value / 100
+		end)
+	settingsTab:AddLabel("JANELA E AVISOS")
+	settingsRefs.uiScale = settingsTab:AddSlider("Escala da UI (%)",
+		85, 115, 100, applyUiScale, { Step = 5 })
+	settingsRefs.notifications = settingsTab:AddToggle("Notificações",
+		true, function(stateOn)
+			notificationsEnabled = stateOn
+			if not stateOn then
+				clearToasts()
+			end
+		end)
+	settingsTab:AddButton("Centralizar janela", centerWindow)
+	settingsTab:AddButton("Tamanho padrão", defaultSizeWindow)
+	settingsTab:AddButton("Restaurar configurações", function()
+		-- Notificações primeiro: o toast final precisa aparecer.
+		settingsRefs.notifications.Set(true, true)
+		settingsRefs.shadow.Set(true, true)
+		settingsRefs.float.Set(true, true)
+		settingsRefs.animSpeed.Set(100, true)
+		settingsRefs.transparency.Set(4, true)
+		settingsRefs.uiScale.Set(100, true)
+		Bot:Notify("Configurações", "Configurações restauradas.")
 	end)
+	settingsTab:AddNote(nil,
+		"Restaurar não muda a posição nem o tamanho da janela.")
 
 	selectTab(homeTab)
 	updateChrome()
@@ -5319,7 +5891,7 @@ if not contentOk then
 		-- Layout mesmo no erro: nada de metade montado.
 		updateChrome()
 		layoutBody(true)
-		Bot:Notify("Bot", "Erro ao montar o conteúdo. Veja o console (F9).")
+		notify("Bot", "Erro ao montar o conteúdo. Veja o console (F9).", true)
 	end)
 end
 
@@ -5370,7 +5942,7 @@ task.delay(1, function()
 	if updateFloatButton then
 		updateFloatButton()
 	else
-		floatButton.Visible = not state.visible
+		floatButton.Visible = floatEnabled and not state.visible
 	end
 	local pos = state.logicalPosition or rootPos()
 	local vp = viewportSize()
