@@ -259,12 +259,45 @@ end
 
 local playerGui = Instance.new("PlayerGui")
 playerGui.Name = "PlayerGui"
-local player = { _waitChild = playerGui }
+local player = {
+  _waitChild = playerGui,
+  DisplayName = "Enzo Apelido",
+  Name = "enzo_nick",
+  UserId = 999,
+}
 function player:WaitForChild(_) return playerGui end
 function player:FindFirstChild(_) return playerGui end
+function player:GetNetworkPing()
+  if _G.__NO_PING then error("ping indisponível") end
+  return _G.__PING_SECONDS or 0.042
+end
 
 local services = {}
-services.Players = { LocalPlayer = player }
+services.Players = { LocalPlayer = player, MaxPlayers = 12 }
+function services.Players:GetPlayers()
+  local list = {}
+  for i = 1, (_G.__PLAYER_COUNT or 7) do list[i] = {} end
+  return list
+end
+function services.Players:GetUserThumbnailAsync(userId, _, _)
+  _G.__thumbCalls = (_G.__thumbCalls or 0) + 1
+  if _G.__FAIL_THUMB then error("thumbnail falhou") end
+  return _G.__THUMB_CONTENT
+    or ("rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150"), true
+end
+services.RunService = {
+  RenderStepped = newSignal(),
+  Heartbeat = newSignal(),
+}
+services.MarketplaceService = {}
+function services.MarketplaceService:GetProductInfoAsync(placeId)
+  _G.__marketCalls = (_G.__marketCalls or 0) + 1
+  if _G.__FAIL_MARKET then error("produto não encontrado") end
+  return { Name = _G.__MAP_NAME or "Mapa de Teste", Id = placeId }
+end
+function services.MarketplaceService:GetProductInfo(placeId)
+  return self:GetProductInfoAsync(placeId)
+end
 services.TweenService = {}
 function services.TweenService:Create(obj, _, props)
   local tween = { Completed = newSignal(), _obj = obj, _props = props,
@@ -296,6 +329,9 @@ end
 services.UserInputService = {
   InputBegan = newSignal(), InputChanged = newSignal(),
   InputEnded = newSignal(), WindowFocusReleased = newSignal(),
+  TouchEnabled = true, KeyboardEnabled = false,
+  MouseEnabled = false, GamepadEnabled = false,
+  PreferredInput = Enum.PreferredInput.Touch,
 }
 services.TextService = {}
 function services.TextService:GetTextSize(text)
@@ -322,7 +358,7 @@ function sinkCount()
   for _ in pairs(sinkBinds) do n = n + 1 end
   return n
 end
-game = {}
+game = { PlaceId = 123456, JobId = "abcdef12-3456-7890-abcd-ef1234567890" }
 function game:GetService(name) return services[name] end
 _G.__services = services
 _G.__playerGui = playerGui
@@ -370,6 +406,13 @@ function touchEnd(owner)
   __services.UserInputService.InputEnded:Fire(owner)
 end
 function approx(a, b, tol) return math.abs(a - b) <= (tol or 1) end
+function connectedCount(signal)
+  local n = 0
+  for _, c in ipairs(signal._conns) do
+    if c.connected then n = n + 1 end
+  end
+  return n
+end
 """
 
 GEOMETRY = r"""
@@ -406,7 +449,7 @@ local contentW = list.Size.X.Offset
 assert(contentW <= 640, "coluna de conteúdo estourou: " .. contentW)
 assert(contentW >= 200, "coluna de conteúdo pequena demais: " .. contentW)
 local sidebarW = sidebar.Size.X.Offset
-assert(sidebarW >= 124 and sidebarW <= 176, "sidebar fora da faixa: " .. sidebarW)
+assert(sidebarW >= 132 and sidebarW <= 176, "sidebar fora da faixa: " .. sidebarW)
 print(string.format("MAX vp=%dx%d pos=%.0f,%.0f size=%.0fx%.0f sidebar=%d content=%d",
   vpW, vpH, x, y, w, h, sidebarW, contentW))
 
@@ -951,6 +994,108 @@ assert(find(gui, "Toast"), "perfil: toast não apareceu")
 print("PROFILE OK")
 """
 
+DASHBOARD = r"""
+local Bot = loadBot()
+runDelays()
+local gui = guiOf()
+local root = rootOf(gui)
+
+-- abas com ícone desenhado + nome (botão sem texto, label separada)
+for _, name in ipairs({ "Início", "Módulos", "Configurações" }) do
+  local button = find(gui, name .. "Tab")
+  assert(button, "aba faltando: " .. name)
+  assert(button.Text == "", "texto da aba deveria estar no label: " .. name)
+  local label = find(button, "TabLabel")
+  assert(label and label.Text == name, "label da aba errado: " .. name)
+  local icon = find(button, "TabIcon")
+  assert(icon and #icon:GetChildren() >= 3,
+    "ícone da aba sem peças desenhadas: " .. name)
+end
+-- API de aba com ícone (posicional e tabela)
+Bot:CreateTab("Extra", "settings")
+Bot.CreateTab({ Name = "Outra", Icon = "home" })
+assert(find(find(gui, "ExtraTab"), "TabLabel").Text == "Extra")
+assert(#find(find(gui, "OutraTab"), "TabIcon"):GetChildren() >= 3)
+
+-- perfil / mapa / sistema preenchidos
+assert(find(gui, "DisplayName").Text == "Enzo Apelido")
+assert(find(gui, "Nickname").Text == "@enzo_nick")
+assert(find(gui, "UserIdValue").Text == "UserId: 999")
+assert(find(gui, "AvatarImage").Image == "thumb-content-async",
+  "avatar assíncrono não aplicou: " .. tostring(find(gui, "AvatarImage").Image))
+assert(find(gui, "AvatarInitial").Text == "E")
+assert(find(gui, "MapName").Text == "Mapa de Teste")
+assert(find(gui, "PlaceIdValue").Text == "123456")
+assert(find(gui, "PlayersValue").Text == "7 / 12",
+  "jogadores: " .. find(gui, "PlayersValue").Text)
+assert(find(gui, "JobIdValue").Text:find("abcdef12", 1, true),
+  "jobId curto: " .. find(gui, "JobIdValue").Text)
+assert(find(gui, "ExecutorValue").Text == "Delta 2.0",
+  "executor: " .. find(gui, "ExecutorValue").Text)
+assert(find(gui, "PlatformValue").Text == "Toque (mobile)",
+  "plataforma: " .. find(gui, "PlatformValue").Text)
+assert(find(gui, "BotVersionValue").Text == "v0.5.0")
+assert(find(gui, "SessionValue").Text:match("^%d%d:%d%d$"),
+  "sessão: " .. find(gui, "SessionValue").Text)
+assert(find(gui, "PingValue").Text == "42 ms",
+  "ping inicial: " .. find(gui, "PingValue").Text)
+
+-- FPS ao vivo: 30 frames de 1/60 numa janela de tick = 60
+local renderStepped = __services.RunService.RenderStepped
+assert(connectedCount(renderStepped) == 1, "RenderStepped deveria estar ligado")
+for _ = 1, 30 do renderStepped:Fire(1 / 60) end
+runDelays()
+assert(find(gui, "FpsValue").Text == "60",
+  "fps: " .. find(gui, "FpsValue").Text)
+
+-- trocar de aba pausa: desconecta e ping não atualiza
+find(gui, "MódulosTab").MouseButton1Click:Fire()
+assert(connectedCount(renderStepped) == 0,
+  "RenderStepped deveria desconectar fora do Início")
+_G.__PING_SECONDS = 0.099
+runDelaySteps(3)
+assert(find(gui, "PingValue").Text == "42 ms",
+  "ping atualizou fora da aba: " .. find(gui, "PingValue").Text)
+find(gui, "InícioTab").MouseButton1Click:Fire()
+assert(connectedCount(renderStepped) == 1, "RenderStepped deveria religar")
+runDelays()
+assert(find(gui, "PingValue").Text == "99 ms",
+  "ping ao voltar: " .. find(gui, "PingValue").Text)
+
+-- minimizar e esconder também pausam; voltar religa
+find(gui, "Minimize").MouseButton1Click:Fire()
+assert(connectedCount(renderStepped) == 0, "minimizado deveria pausar")
+find(gui, "Minimize").MouseButton1Click:Fire()
+assert(connectedCount(renderStepped) == 1, "voltar deveria religar")
+Bot:Toggle()
+assert(connectedCount(renderStepped) == 0, "escondido deveria pausar")
+Bot:Toggle()
+assert(connectedCount(renderStepped) == 1, "mostrar deveria religar")
+
+-- fechar desconecta de vez
+Bot:Close()
+assert(connectedCount(renderStepped) == 0, "fechar deveria desconectar")
+print("DASHBOARD OK")
+"""
+
+DASHBOARD_FALLBACK = r"""
+local Bot = loadBot()
+runDelays()
+local gui = guiOf()
+assert(find(gui, "DisplayName").Text == "Enzo Apelido")
+assert(find(gui, "MapName").Text == "Mapa desconhecido",
+  "mapa fallback: " .. find(gui, "MapName").Text)
+local img = find(gui, "AvatarImage").Image
+assert(img == "rbxthumb://type=AvatarHeadShot&id=999&w=150&h=150",
+  "avatar deveria manter rbxthumb direto: " .. tostring(img))
+assert(find(gui, "PingValue").Text == "—",
+  "ping fallback: " .. find(gui, "PingValue").Text)
+assert(find(gui, "ExecutorValue").Text == EXPECT_EXECUTOR,
+  "executor fallback: " .. find(gui, "ExecutorValue").Text)
+assert(find(gui, "PlayersValue").Text == "7 / 12")
+print("DASHBOARD-FALLBACK OK")
+"""
+
 
 def make_runtime(w=1280, h=684, prelude="", defer=False):
     lua = LuaRuntime(unpack_returned_tuples=True)
@@ -989,7 +1134,7 @@ if __name__ == "__main__":
         "IgnoreGuiInset=true voltou"
     assert "local topLeft = GuiService:GetGuiInset()" in executable, \
         "GetGuiInset deveria ler o primeiro retorno"
-    assert 'Version = "v0.4.0"' in SOURCE, "versão não atualizada"
+    assert 'Version = "v0.5.0"' in SOURCE, "versão não atualizada"
 
     for w, h in [(960, 324), (1920, 1008), (1280, 684), (640, 284),
                  (390, 700), (2560, 1404)]:
@@ -1005,6 +1150,17 @@ if __name__ == "__main__":
     run_scenario("restaurar com tela encolhida", RESTORE_SHRUNK, 1920, 1008)
     run_scenario("animação adiada (girar/resize)", DEFERRED, defer=True)
     run_scenario("abertura interrompida/failsafe", DEFERRED_OPENING, defer=True)
+    run_scenario("dashboard início (ícones/avatar/mapa/fps/ping)", DASHBOARD,
+                 prelude=('identifyexecutor = function() return "Delta", "2.0" end\n'
+                          '_G.__THUMB_CONTENT = "thumb-content-async"'))
+    run_scenario("dashboard fallbacks (sem executor)", DASHBOARD_FALLBACK,
+                 prelude=('_G.__FAIL_MARKET = true\n_G.__FAIL_THUMB = true\n'
+                          '_G.__NO_PING = true\nEXPECT_EXECUTOR = "Desconhecido"'))
+    run_scenario("dashboard executor via getexecutorname", DASHBOARD_FALLBACK,
+                 prelude=('_G.__FAIL_MARKET = true\n_G.__FAIL_THUMB = true\n'
+                          '_G.__NO_PING = true\n'
+                          'getexecutorname = function() return "Xeno" end\n'
+                          'EXPECT_EXECUTOR = "Xeno"'))
 
     # perfis de executor
     run_scenario("perfil sem getgenv/identifyexecutor", PROFILE)

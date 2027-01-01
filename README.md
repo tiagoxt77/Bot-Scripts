@@ -1,6 +1,6 @@
 # Bot
 
-Projeto de script em Lua para Roblox. Etapa atual: **UI v0.4.0**.
+Projeto de script em Lua para Roblox. Etapa atual: **UI v0.5.0**.
 
 ## Loadstring
 
@@ -16,7 +16,13 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/tiagoxt77/Bot-Scripts
 - Clique duplo na barra de título alterna maximizar
 - Animações, efeitos de hover/clique e transições entre abas
 - Sidebar responsiva com rolagem em janelas estreitas e muitas abas
-- Abas: Início, Módulos, Configurações
+- Abas com ícone desenhado + nome: Início (casa), Módulos (grade),
+  Configurações (engrenagem); `CreateTab("Nome", "home")` aceita ícone
+- Aba **Início** é um dashboard: avatar, apelido, @nickname, UserId,
+  mapa atual + PlaceId + jogadores no servidor, FPS e ping ao vivo,
+  executor em uso, plataforma, versão do Bot e tempo de sessão
+  (atualiza só com a aba visível e a janela aberta; falhas de
+  serviço viram fallback, nunca erro)
 - Componentes: label, botão, toggle, slider (passo decimal opcional)
   e notificações (toast que não expira com a janela escondida)
 - Multi-touch seguro: só o dedo que começou o arrasto move/encerra;
@@ -26,6 +32,30 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/tiagoxt77/Bot-Scripts
 - Reexecutar o loadstring limpa a cópia anterior
 
 ## Changelog
+
+### v0.5.0
+
+Abas com ícone e Início de verdade.
+
+- **Abas:** cada aba da sidebar tem ícone desenhado com Frames
+  (casa/grade/engrenagem, sem glifo de fonte) + nome ao lado, ativo
+  branco / inativo grafite, nome com tamanho adaptativo para
+  "Configurações" não cortar. API: `CreateTab("Nome", "home")`
+  (ícones `home`/`grid`/`settings`) ou `CreateTab({ Name=, Icon= })`.
+- **Início (dashboard):** avatar do jogador (`rbxthumb://`
+  AvatarHeadShot + `GetUserThumbnailAsync` assíncrono, placeholder
+  com a inicial), apelido (`DisplayName`), `@nickname` e UserId;
+  mapa atual (`GetProductInfoAsync` assíncrono com fallback
+  "Mapa desconhecido"), PlaceId, jogadores no servidor e JobId
+  curto; FPS e ping ao vivo com atualização 4x/s (nunca por frame);
+  executor em uso (`identifyexecutor`/`getexecutorname` via
+  feature-detection), plataforma, versão do Bot e tempo de sessão.
+  Tudo em `pcall` com fallback honesto.
+- **Sem custo escondido:** o dashboard só atualiza com a aba Início
+  visível e a janela aberta — trocar de aba, minimizar, esconder ou
+  fechar desconecta o `RenderStepped` e para o tick.
+- Componentes de exemplo saíram do Início e foram para Módulos
+  (seção "Exemplos de componentes").
 
 ### v0.4.0
 

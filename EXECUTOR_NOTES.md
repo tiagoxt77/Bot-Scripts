@@ -1,6 +1,6 @@
 # Bot — notas de Luau/executor e checklist de regressão
 
-Pesquisa de 2027-01-01 (v0.3.5; matriz de executores e auditoria na v0.4.0). Fontes: documentação oficial do
+Pesquisa de 2027-01-01 (v0.3.5; matriz de executores e auditoria na v0.4.0; dashboard na v0.5.0). Fontes: documentação oficial do
 Roblox Creator Hub (ScreenGui, ScreenInsets, GuiService,
 on-screen UI containers) e documentação/comportamento observado de
 executores. Regras gerais também gravadas na skill
@@ -163,4 +163,55 @@ próximo update do Roblox. Por isso a regra abaixo vale para todos.
       da tela, título clicável
 - [ ] BotUI.txt idêntico ao BotUI.lua; README/changelog atualizados
 - [ ] Push verificado lendo de volta do GitHub (versão nova presente)
+- [ ] Runtime no executor do Enzo: NOT TESTED até o print dele
+
+## Dashboard do Início (v0.5.0) — APIs e fallbacks
+
+- **Avatar:** `rbxthumb://type=AvatarHeadShot&id=<UserId>&w=150&h=150`
+  direto no `ImageLabel` (zero yield; a engine carrega async) +
+  `Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot,
+  Enum.ThumbnailSize.Size150x150)` em `task.spawn`+`pcall` para
+  confirmar a URL pronta. Tamanhos válidos do AvatarHeadShot:
+  48/60/100/150/180/352/420. Falha = placeholder com a inicial.
+- **Ping:** `LocalPlayer:GetNetworkPing()` retorna **segundos**
+  (API oficial, Security None); validar `0 < v < 10`. Fallback
+  `Stats.Network.ServerStatsItem["Data Ping"]:GetValue()` já vem em
+  ms, mas é caminho interno não documentado (PluginSecurity) — só
+  com a cadeia inteira em `pcall`/`FindFirstChild`. Sem os dois: "—".
+- **Mapa:** `MarketplaceService:GetProductInfoAsync(game.PlaceId)`
+  (o `GetProductInfo` antigo está deprecated), yields, retorna
+  dicionário com `Name`; erro se o place não existir/PlaceId 0.
+  Assíncrono, uma vez, retry ao reabrir a aba; fallback
+  "Mapa desconhecido". Não confiar em `game.Name`.
+- **FPS:** `RunService.RenderStepped(dt)` contando frames/janela
+  (ignorar `dt <= 0` ou `> 1`), texto atualizado no tick de 0,25s.
+  Conexão **dinâmica**: conecta só com Início visível + janela
+  aberta/não minimizada; desconecta ao trocar de aba, minimizar,
+  esconder, fechar e no cleanup (geração invalida tick pendente).
+- **Plataforma:** `UserInputService:GetPlatform()` é
+  RobloxScriptSecurity (executor elevado pode conseguir; pode vir
+  spoofado) — só em `pcall`. Fallback honesto pelo input
+  (`PreferredInput`/flags Touch/Keyboard/Gamepad), rotulando o
+  input, não o sistema operacional. `IsTenFootInterface` é
+  deprecated e a doc manda não usar para detectar console.
+- **Executor:** `identifyexecutor` com fallback `getexecutorname`
+  (nome antigo), sempre `pcall` + tipo; exibição no dashboard é
+  diagnóstico, nunca bifurca comportamento.
+- **Ícones de aba:** desenhados com Frames (`home`/`grid`/
+  `settings` + genérico), nome em label separada com
+  `TextScaled` + `UITextSizeConstraint` (9–13) e sidebar mínima
+  148px para "Configurações" caber com o ícone.
+
+## Checklist de regressão v0.5.0 (além dos anteriores)
+
+- [ ] `python3 tests/run_mock.py` passa (dashboard: ícones+nomes
+      nas 3 abas, perfil/mapa/FPS/ping/executor preenchidos,
+      pausa ao trocar de aba/minimizar/esconder/fechar com
+      RenderStepped desconectado, fallbacks sem executor/mapa/
+      thumbnail/ping, executor via `getexecutorname`)
+- [ ] Print do Início normal e maximizado: avatar carrega,
+      apelido/@nickname/UserId, nome do mapa, FPS/ping mexendo,
+      executor correto, "Configurações" sem cortar na sidebar
+- [ ] BotUI.txt idêntico ao BotUI.lua; README/changelog atualizados
+- [ ] Push verificado lendo de volta do GitHub (v0.5.0 presente)
 - [ ] Runtime no executor do Enzo: NOT TESTED até o print dele
