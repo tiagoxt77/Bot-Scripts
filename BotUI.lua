@@ -1,7 +1,27 @@
 --[[
-	Bot — UI v0.3.4
+	Bot — UI v0.3.5
 	Tema preto e branco, janela arrastável e redimensionável,
 	minimizar / maximizar / fechar, animações e transições.
+
+	v0.3.5 — maximizar corrigido de verdade (causa-raiz):
+		- Causa do título embaixo da topbar: o código lia o SEGUNDO
+		  retorno do GuiService:GetGuiInset() (inset inferior-direito,
+		  ~0) como se fosse a altura da barra superior, e ainda usava
+		  IgnoreGuiInset=true, que joga a UI para baixo da topbar
+		  (vira DeviceSafeInsets). Agora a ScreenGui fica no padrão
+		  seguro do Roblox (CoreUISafeInsets: abaixo da topbar e fora
+		  do notch) e o inset, quando necessário, é lido do PRIMEIRO
+		  retorno, na hora do uso (não uma vez só ao carregar)
+		- Maximizado não é mais fullscreen colado nas bordas: margem
+		  de 12px, teto de 1180x800 centralizado, título e botões
+		  sempre visíveis e clicáveis
+		- Conteúdo em coluna central de no máximo 640px (o limite
+		  antigo, 840px, era maior que a largura lógica do celular e
+		  nunca limitava nada); sidebar proporcional à janela
+		  (124-176px); watermark discreta
+		- Botão flutuante some com a janela maximizada visível e
+		  volta quando ela é escondida ou restaurada
+		- Restaurar volta exatamente ao tamanho/posição anteriores
 
 	v0.3.4 — a UI sempre aparece:
 		- Botão "Bot" de emergência criado antes de tudo: se algo
@@ -119,7 +139,10 @@ local playerGui = player:WaitForChild("PlayerGui")
 local env = _G
 pcall(function()
 	if getgenv then
-		env = getgenv()
+		local candidate = getgenv()
+		if type(candidate) == "table" then
+			env = candidate
+		end
 	end
 end)
 if env.__BotUICleanup then
@@ -133,7 +156,7 @@ end
 
 local CONFIG = {
 	Name = "Bot",
-	Version = "v0.3.4",
+	Version = "v0.3.5",
 	Width = 560,
 	Height = 360,
 	MinWidth = 340,
@@ -141,6 +164,11 @@ local CONFIG = {
 	TitleBarHeight = 42,
 	SidebarWidth = 132,
 	SidebarWidthSmall = 124,
+	SidebarWidthMax = 176,
+	MaxContentWidth = 640,
+	MaximizeMargin = 12,
+	MaxWindowWidth = 1180,
+	MaxWindowHeight = 800,
 	ToggleKey = Enum.KeyCode.RightShift,
 }
 
@@ -444,8 +472,23 @@ local gui = create("ScreenGui", {
 	DisplayOrder = 10,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, guiParent)
+-- Área segura do Roblox (CoreUISafeInsets, o padrão): a ScreenGui já
+-- nasce abaixo da topbar e fora do notch. IgnoreGuiInset=true fazia o
+-- contrário (DeviceSafeInsets: embaixo da topbar) e obrigava a somar o
+-- inset na mão — foi assim que o título maximizado ficou escondido.
+-- Cada propriedade em pcall separado: executor/cliente antigo que não
+-- conhecer alguma delas mantém o padrão seguro em vez de quebrar.
 pcall(function()
-	gui.IgnoreGuiInset = true
+	gui.IgnoreGuiInset = false
+end)
+pcall(function()
+	gui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+end)
+pcall(function()
+	gui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None
+end)
+pcall(function()
+	gui.ClipToDeviceSafeArea = false
 end)
 gui.Enabled = true
 print("[Bot] Carregando UI " .. CONFIG.Version)
@@ -504,11 +547,29 @@ local function computeWindowSize(vp)
 	)
 end
 
-local topInset = 36
-pcall(function()
-	local _, inset = GuiService:GetGuiInset()
-	topInset = math.clamp(inset.Y, 0, 64)
-end)
+-- Altura da topbar DENTRO das coordenadas desta ScreenGui.
+-- Com CoreUISafeInsets a origem já fica abaixo da topbar: inset = 0.
+-- Se algum ambiente forçar IgnoreGuiInset, lê o PRIMEIRO retorno do
+-- GetGuiInset() (top-left; o segundo é o bottom-right, ~0 — ler o
+-- segundo foi o bug da v0.3.4). Lido na hora do uso, nunca cacheado:
+-- girar o celular ou a topbar mudar invalida qualquer valor guardado.
+local function topInset()
+	local ignoring = false
+	pcall(function()
+		ignoring = gui.IgnoreGuiInset == true
+	end)
+	if not ignoring then
+		return 0
+	end
+	local insetY = 36
+	pcall(function()
+		local topLeft = GuiService:GetGuiInset()
+		if topLeft and topLeft.Y then
+			insetY = math.max(topLeft.Y, 36)
+		end
+	end)
+	return math.clamp(insetY, 0, 96)
+end
 
 local startSize = computeWindowSize(viewport)
 local startWidth, startHeight = startSize.X, startSize.Y
@@ -774,17 +835,17 @@ local pagesHolder = create("Frame", {
 	ZIndex = 2,
 }, body)
 
-create("TextLabel", {
+local watermark = create("TextLabel", {
 	Name = "Watermark",
 	AnchorPoint = Vector2.new(1, 1),
-	Position = UDim2.new(1, -18, 1, -6),
-	Size = UDim2.fromOffset(220, 84),
+	Position = UDim2.new(1, -14, 1, -4),
+	Size = UDim2.fromOffset(140, 48),
 	BackgroundTransparency = 1,
 	Text = CONFIG.Name,
 	TextColor3 = THEME.Text,
-	TextTransparency = 0.94,
+	TextTransparency = 0.95,
 	Font = Enum.Font.GothamBlack,
-	TextSize = 72,
+	TextSize = 40,
 	TextXAlignment = Enum.TextXAlignment.Right,
 	BorderSizePixel = 0,
 	Active = false,
@@ -865,6 +926,8 @@ end
 -- Estado da janela
 ----------------------------------------------------------------------
 
+local updateFloatButton -- atribuído quando o botão flutuante é criado
+
 local state = {
 	minimized = false,
 	maximized = false,
@@ -896,7 +959,7 @@ local function clampPos(pos, size)
 	local minX = -(size.X - 90)
 	return Vector2.new(
 		math.clamp(pos.X, minX, math.max(minX, vp.X - 90)),
-		math.clamp(pos.Y, topInset, math.max(topInset, vp.Y - CONFIG.TitleBarHeight))
+		math.clamp(pos.Y, topInset(), math.max(topInset(), vp.Y - CONFIG.TitleBarHeight))
 	)
 end
 
@@ -908,8 +971,8 @@ local function fitPos(pos, size)
 	if size.X <= vp.X - 16 then
 		x = math.clamp(x, 8, vp.X - size.X - 8)
 	end
-	if size.Y <= vp.Y - topInset - 16 then
-		y = math.clamp(y, topInset + 8, math.max(topInset + 8, vp.Y - size.Y - 8))
+	if size.Y <= vp.Y - topInset() - 16 then
+		y = math.clamp(y, topInset() + 8, math.max(topInset() + 8, vp.Y - size.Y - 8))
 	end
 	return Vector2.new(x, y)
 end
@@ -918,7 +981,7 @@ local function centeredPos(size)
 	local vp = viewportSize()
 	return Vector2.new(
 		(vp.X - size.X) / 2,
-		math.max(topInset + 8, (vp.Y - size.Y) / 2)
+		math.max(topInset() + 8, (vp.Y - size.Y) / 2)
 	)
 end
 
@@ -968,6 +1031,23 @@ local function minimize()
 	state.animating = false
 end
 
+-- Geometria do maximizado: margem em volta, teto de tamanho e
+-- centralizado no espaço útil (abaixo da topbar). Nunca fullscreen
+-- colado nas bordas.
+local function maximizedGeometry(vp)
+	local margin = CONFIG.MaximizeMargin
+	local top = topInset() + margin
+	local availWidth = math.max(vp.X - margin * 2, 200)
+	local availHeight = math.max(vp.Y - top - margin, 200)
+	local width = math.min(availWidth, CONFIG.MaxWindowWidth)
+	local height = math.min(availHeight, CONFIG.MaxWindowHeight)
+	local pos = Vector2.new(
+		(vp.X - width) / 2,
+		top + math.max(0, (availHeight - height) / 2)
+	)
+	return pos, Vector2.new(width, height)
+end
+
 local function maximize()
 	if state.animating or state.closed then
 		return
@@ -984,18 +1064,27 @@ local function maximize()
 		state.savedSize = rootSize()
 		state.maximized = true
 		setMaximizeIcon("restore")
+		if updateFloatButton then
+			updateFloatButton()
+		end
+		local pos, size = maximizedGeometry(vp)
 		tween(root, 0.38, {
-			Position = UDim2.fromOffset(8, topInset + 8),
-			Size = UDim2.fromOffset(vp.X - 16, vp.Y - topInset - 16),
+			Position = UDim2.fromOffset(pos.X, pos.Y),
+			Size = UDim2.fromOffset(size.X, size.Y),
 		})
 	else
 		state.maximized = false
 		setMaximizeIcon("maximize")
+		if updateFloatButton then
+			updateFloatButton()
+		end
 		local size = Vector2.new(
 			math.min(state.savedSize.X, vp.X - 16),
 			math.min(state.savedSize.Y, vp.Y - 16)
 		)
-		local pos = fitPos(state.savedPosition, size)
+		-- clampPos (não fitPos): restaurar volta EXATAMENTE à posição
+		-- anterior, mesmo se ela estava parcialmente fora da tela
+		local pos = clampPos(state.savedPosition, size)
 		tween(root, 0.38, {
 			Position = UDim2.fromOffset(pos.X, pos.Y),
 			Size = UDim2.fromOffset(size.X, size.Y),
@@ -1011,10 +1100,17 @@ local function cleanup()
 	for _, c in ipairs(connections) do
 		c:Disconnect()
 	end
-	table.clear(connections)
+	for i = #connections, 1, -1 do
+		connections[i] = nil
+	end
+	sinkCount = 0
+	pcall(function()
+		ContextActionService:UnbindAction("BotInputSink")
+	end)
 	if env.__BotUICleanup then
 		env.__BotUICleanup = nil
 	end
+	env.__BotToggle = nil
 	gui:Destroy()
 end
 env.__BotUICleanup = cleanup
@@ -1043,6 +1139,9 @@ local function setVisible(visible)
 		return
 	end
 	state.visible = visible
+	if updateFloatButton then
+		updateFloatButton()
+	end
 	if visible then
 		root.Visible = true
 		toastHolder.Visible = true
@@ -1135,6 +1234,12 @@ addButtonEffects(floatButton, {
 connect(floatButton.MouseButton1Click, function()
 	task.spawn(setVisible, not state.visible)
 end)
+-- Maximizada e visível: o botão flutuante sairia de dentro da janela.
+-- Escondida (maximizada ou não): ele é o caminho de volta no celular.
+updateFloatButton = function()
+	floatButton.Visible = (not state.maximized) or (not state.visible)
+end
+updateFloatButton()
 env.__BotToggle = function()
 	task.spawn(setVisible, not state.visible)
 end
@@ -1142,14 +1247,20 @@ emergencyButton:Destroy()
 
 -- Tela mudou de tamanho: maximizado acompanha, janela comum não some
 connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function()
-	if state.closed or state.animating then
+	if state.closed then
 		return
 	end
 	local vp = viewportSize()
 	if state.maximized and not state.minimized then
-		root.Position = UDim2.fromOffset(8, topInset + 8)
-		root.Size = UDim2.fromOffset(vp.X - 16, vp.Y - topInset - 16)
-	elseif not state.maximized then
+		-- Mesmo durante a animação de maximizar: cancela o tween e
+		-- aplica a geometria nova, senão o tween termina no tamanho
+		-- da tela antiga (ex.: girar o celular maximizado)
+		cancelTweens(root)
+		local pos, size = maximizedGeometry(vp)
+		root.Position = UDim2.fromOffset(pos.X, pos.Y)
+		root.Size = UDim2.fromOffset(size.X, size.Y)
+		state.animating = false
+	elseif not state.maximized and not state.animating then
 		local size = rootSize()
 		local fitted = Vector2.new(
 			math.min(size.X, vp.X - 16),
@@ -1215,6 +1326,9 @@ makeDraggable(dragArea, function(delta, isStart, start)
 		end
 		state.maximized = false
 		setMaximizeIcon("maximize")
+		if updateFloatButton then
+			updateFloatButton()
+		end
 		root.Size = UDim2.fromOffset(state.savedSize.X, state.savedSize.Y)
 		start.pos = state.savedPosition
 		start.restored = true
@@ -1244,6 +1358,9 @@ local function makeResizable(handle, axisX, axisY)
 			if state.maximized then
 				state.maximized = false
 				setMaximizeIcon("maximize")
+				if updateFloatButton then
+					updateFloatButton()
+				end
 				updateChrome()
 			end
 			return rootSize()
@@ -1281,6 +1398,9 @@ connect(resizeHandle.InputBegan, function(input)
 			if state.maximized then
 				state.maximized = false
 				setMaximizeIcon("maximize")
+				if updateFloatButton then
+					updateFloatButton()
+				end
 				updateChrome()
 			end
 			local size = computeWindowSize(viewportSize())
@@ -1486,12 +1606,44 @@ local function cardLabel(card, text, widthOffset)
 end
 
 local function layoutPages()
-	local width = math.min(pagesHolder.AbsoluteSize.X, 840)
+	-- Coluna central com teto que vale também maximizado. O teto
+	-- antigo (840) era maior que a área de páginas do celular em
+	-- landscape, então na prática nunca limitava os cards.
+	local available = pagesHolder.AbsoluteSize.X
+	if available < 10 then
+		return
+	end
+	local width = math.min(available, CONFIG.MaxContentWidth)
 	for _, tab in ipairs(tabs) do
 		tab.List.Size = UDim2.new(0, width, 1, 0)
 	end
 end
 connect(pagesHolder:GetPropertyChangedSignal("AbsoluteSize"), layoutPages)
+
+-- Sidebar proporcional à largura da janela (124-176px): maximizado
+-- ela não fica uma tirinha perdida, e na janela padrão não rouba
+-- espaço do conteúdo. Roda a cada mudança de tamanho da janela,
+-- inclusive durante os tweens de maximizar/restaurar.
+local function layoutBody()
+	local windowWidth = root.AbsoluteSize.X
+	if windowWidth < 10 then
+		windowWidth = rootSize().X
+	end
+	local width = math.clamp(
+		math.floor(windowWidth * 0.2),
+		CONFIG.SidebarWidthSmall,
+		CONFIG.SidebarWidthMax
+	)
+	sidebar.Size = UDim2.new(0, width, 1, 0)
+	pagesHolder.Position = UDim2.fromOffset(width, 0)
+	pagesHolder.Size = UDim2.new(1, -width, 1, 0)
+	for _, tab in ipairs(tabs) do
+		tab.Button.TextSize = width >= 150 and 13 or 11
+	end
+	watermark.Visible = windowWidth >= 520
+	layoutPages()
+end
+connect(root:GetPropertyChangedSignal("AbsoluteSize"), layoutBody)
 
 function Bot:CreateTab(name)
 	local order = #tabs + 1
@@ -1917,6 +2069,7 @@ end)
 
 selectTab(homeTab)
 updateChrome()
+layoutBody()
 end)
 if not contentOk then
 	warn("[Bot] Erro ao montar o conteúdo da UI: " .. tostring(contentErr))
@@ -1949,7 +2102,7 @@ task.spawn(function()
 		t.Completed:Wait()
 	end
 	state.animating = false
-	Bot:Notify("Bot", "UI v0.3.4 carregada. RightShift mostra/esconde.")
+	Bot:Notify("Bot", "UI " .. CONFIG.Version .. " carregada. RightShift mostra/esconde.")
 end)
 
 -- Failsafe: aconteça o que acontecer na abertura, a janela aparece
@@ -1959,7 +2112,11 @@ task.delay(1, function()
 	end
 	gui.Enabled = true
 	root.Visible = true
-	floatButton.Visible = true
+	if updateFloatButton then
+		updateFloatButton()
+	else
+		floatButton.Visible = true
+	end
 	local pos = rootPos()
 	local vp = viewportSize()
 	if pos.X < -rootSize().X + 40 or pos.X > vp.X - 40

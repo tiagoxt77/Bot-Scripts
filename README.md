@@ -1,6 +1,6 @@
 # Bot
 
-Projeto de script em Lua para Roblox. Etapa atual: **UI v0.3.4**.
+Projeto de script em Lua para Roblox. Etapa atual: **UI v0.3.5**.
 
 ## Loadstring
 
@@ -22,6 +22,21 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/tiagoxt77/Bot-Scripts
 - Reexecutar o loadstring limpa a cópia anterior
 
 ## Changelog
+
+### v0.3.5
+
+Maximizar corrigido pela causa-raiz: o código lia o segundo retorno
+do `GuiService:GetGuiInset()` (inset inferior, ~0) como altura da
+topbar e usava `IgnoreGuiInset=true`, que joga a UI para baixo da
+barra do Roblox. Agora a ScreenGui fica na área segura padrão
+(`CoreUISafeInsets`), o maximizado tem margem de 12px e teto de
+1180×800 centralizado, o conteúdo fica em coluna central de no
+máximo 640px (o limite de 840px nunca limitava no celular), a
+sidebar é proporcional à janela, a watermark ficou discreta, o
+botão flutuante some com a janela maximizada e restaurar volta
+exatamente ao tamanho/posição anteriores. Notas de executor e
+checklist de regressão em `EXECUTOR_NOTES.md`; testes de geometria
+em `tests/run_mock.py`.
 
 ### v0.3.4
 
