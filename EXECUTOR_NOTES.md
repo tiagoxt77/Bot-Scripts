@@ -1,6 +1,6 @@
 # Bot — notas de Luau/executor e checklist de regressão
 
-Pesquisa de 2027-01-01 (v0.3.5; matriz de executores e auditoria na v0.4.0; dashboard na v0.5.0). Fontes: documentação oficial do
+Pesquisa de 2027-01-01 (v0.3.5; matriz de executores e auditoria na v0.4.0; dashboard na v0.5.0; scroll/ícones/capa na v0.6.0). Fontes: documentação oficial do
 Roblox Creator Hub (ScreenGui, ScreenInsets, GuiService,
 on-screen UI containers) e documentação/comportamento observado de
 executores. Regras gerais também gravadas na skill
@@ -37,7 +37,8 @@ executores. Regras gerais também gravadas na skill
   (20% da janela, clamp 124–176px) atualizada a cada mudança de
   tamanho; watermark 40px/0.95.
 - Botão flutuante: some com janela maximizada visível, volta se
-  esconder ou restaurar.
+  esconder ou restaurar. (v0.6.0: só aparece com a janela
+  escondida — ver seção de scroll.)
 - Restaurar: posição/tamanho exatos anteriores (só clamp de tela).
 
 ## Regras de executor (não regredir)
@@ -214,4 +215,113 @@ próximo update do Roblox. Por isso a regra abaixo vale para todos.
       executor correto, "Configurações" sem cortar na sidebar
 - [ ] BotUI.txt idêntico ao BotUI.lua; README/changelog atualizados
 - [ ] Push verificado lendo de volta do GitHub (v0.5.0 presente)
+- [ ] Runtime no executor do Enzo: NOT TESTED até o print dele
+
+## Scroll touch (v0.6.0) — causa-raiz e regra
+
+Sintoma: "horrível escrolar" no celular. Causa principal: cards
+`Active=true` (`newCard`/`dashCard`) cobriam ~90% da superfície da
+lista e sinkavam o gesto; a lista da página era passiva (a sidebar
+já era ativa). Só gaps de 8px e faixas de 12px iniciavam o pan.
+Co-causas: slider capturando no `InputBegan` com sink (faixa de
+largura total sem scroll), `MouseButton1Click` sem guarda de
+deslocamento (risco de toggle/aba disparar ao rolar), alças de
+resize de 16px sobre a scrollbar de 3px/0.55 sem inset, botão
+flutuante sobre a base da lista e abas sem overflow parecendo
+travadas (Configurações não tem o que rolar — correto).
+
+Regra (não regredir):
+
+- **Só GuiButton é `Active` dentro de lista/sidebar.** Card, label,
+  avatar, banner e filhos: `Active=false` explícito. Quem sinka o
+  gesto é o `ScrollingFrame` (`Active=true`, `ScrollingEnabled`,
+  `ElasticBehavior=Always`, `ScrollBarThickness=6`,
+  `ScrollBarImageTransparency=0.35`,
+  `VerticalScrollBarInset=Always`, `AutomaticCanvasSize=Y` como
+  rede mantendo o canvas manual +24). Janela/body/pagesHolder
+  `Active=true` seguram câmera/thumbstick.
+- **Nunca CAS sink para scroll** (sink de Touch em prioridade alta
+  pode matar o pan nativo e os botões). Sink só em drag/resize e
+  slider já capturado na horizontal.
+- **Clique = `Activated` + guarda** (`connectTap`: deslocamento
+  ≤16px e duração ≤0.8s para Touch/MouseButton1; gamepad livre).
+  Nunca manter `MouseButton1Click` junto (disparo duplo).
+- **Slider com trava de direção:** nada captura/sinka no
+  `InputBegan`; após 8px, `|dx|>=|dy|` captura (sink + setFromX),
+  vertical rola a lista via `CanvasPosition` clampado sem mudar o
+  valor (sem momentum nesse caminho); tap aplica no release.
+  Dono único continua valendo.
+- **Calha da scrollbar:** lista em largura total (celular) usa
+  `available-14` ancorada à esquerda; bordas de resize 12px
+  (canto 40px continua). Scrollbar fica fora da alça.
+- **Botão flutuante só com janela escondida.** Visível, ele era
+  zona morta sobre a base da lista. Esconder no celular =
+  minimizar; escondida, o flutuante é o caminho de volta.
+- `UpdateCanvas` ao trocar de aba/re-tap e após montar o
+  dashboard (AbsoluteContentSize pode não disparar com página
+  invisível). Hover de card no PC mantido via MouseEnter/Leave —
+  confirmar no aparelho se o engine gateia por `Active`.
+- Mock: hit-test + gesto simulado codifica a arbitragem assumida
+  (passivo não sinka, pan cancela clique). Prova lógica e
+  propriedades, **não** o comportamento do engine/Delta.
+
+## Ícones (v0.6.0)
+
+- Caixa de desenho 20×20, traço único 1.8, tudo escala por
+  `size/20`; `buildIcon(holder, kind, size)` com tamanho explícito
+  nos call sites (20 aba, 18 dashboard, 16 janela, 30 placeholder
+  da capa). Segmentos são pills com pontas redondas; contornos são
+  `UIStroke` centrado (`BorderStrokePosition=Center` em pcall).
+- Recolor: ativo preto sobre branco, inativo cinza, hover claro
+  (aba) / preto (botão da janela). Peças sempre `Active=false`.
+- Prévia aprovada: `preview-icones.png` (local; snapshot do GitHub
+  é só UTF-8, binário não vai no push).
+
+## Capa do mapa (v0.6.0) — fontes e fallback
+
+- Capa de verdade é só `rbxthumb://type=GameThumbnail` 768×432
+  (16:9). Doc atual diz id=`game.GameId`; doc antiga/uso real diz
+  `PlaceId` — tenta os dois, GameId primeiro. Em multi-place a
+  capa é da experiência e o nome é do place atual (esperado).
+- Fallbacks quadrados com `ScaleType=Crop`:
+  `rbxassetid://<IconImageAssetId>` (do `GetProductInfoAsync`,
+  0 = sem ícone) e `rbxthumb://type=GameIcon&id=<GameId>&w=150`.
+  Placeholder genérico do Roblox que carrega com sucesso não dá
+  para distinguir de capa real pela API — aceitar.
+- IDs grandes com `string.format("%.0f", id)`, nunca `%d`.
+- Detecção por tentativa com token: `PreloadAsync` (serviço
+  opcional em pcall) + `IsLoaded` + timeout 7s; falha do
+  PreloadAsync ganha graça de 1.5s para o IsLoaded confirmar.
+  Conexão do `IsLoaded` é direta e desconectada no fim.
+- Retry ao reabrir aba/mostrar/re-tap com throttle de 30s; fonte
+  nova (ícone chegando depois) tenta na hora; após o throttle o
+  conjunto de tentadas limpa (falha transitória pode recuperar).
+- Studio/local (`PlaceId<=0` e `GameId<=0`): não tenta nenhuma
+  fonte, placeholder "Sem capa (mapa local)" e nome
+  "Mapa local (Studio)".
+- Banner: inset 8, largura `min(card-16, 560)` centrada, altura
+  `clamp(w*9/16, 92, 180)`, holder `bannerH+66`. Altura dinâmica
+  por `onContentWidthChanged` chamado de `layoutPages`, com guard
+  de altura **e** largura (no teto de 180 a altura não muda ao
+  maximizar, mas a largura precisa acompanhar — bug pego pelo
+  mock). Sem `UIAspectRatioConstraint` com `UIListLayout`.
+  `UICorner` no pai não recorta filho arredondado: corner repetido
+  em placeholder/imagem/degradê.
+
+## Checklist de regressão v0.6.0 (além dos anteriores)
+
+- [ ] `python3 tests/run_mock.py` passa (scroll/gesto, ícones,
+      capa e fallbacks, auditoria retry/UTF-8, regressões
+      v0.4/v0.5) — inclui grep sem `MouseButton1Click` executável
+- [ ] Celular: rolar começando sobre card de perfil, avatar, capa,
+      label, toggle, botão, slider (vertical rola sem mudar valor;
+      horizontal ajusta), aba da sidebar e scrollbar; câmera e
+      thumbstick parados; tap curto dispara uma vez só
+- [ ] Normal e maximizado: capa carrega (ou placeholder honesto),
+      nome legível sobre o degradê, chips sem sobrepor, ícones
+      novos nas abas/dashboard/janela, "Configurações" sem cortar
+- [ ] Flutuante só aparece escondido; minimizar é o esconder do
+      celular; título/rodapé/toast mostram v0.6.0 (cache do raw)
+- [ ] BotUI.txt idêntico ao BotUI.lua; README/changelog atualizados
+- [ ] Push verificado lendo de volta do GitHub (v0.6.0 presente)
 - [ ] Runtime no executor do Enzo: NOT TESTED até o print dele

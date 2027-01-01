@@ -1,7 +1,35 @@
 --[[
-	Bot — UI v0.5.0
+	Bot — UI v0.6.0
 	Tema preto e branco, janela arrastável e redimensionável,
 	minimizar / maximizar / fechar, animações e transições.
+
+	v0.6.0 — scroll no celular, ícones novos e capa do mapa:
+		- Scroll corrigido pela causa: cards viraram passivos
+		  (Active=false) e quem sinka o gesto é a lista
+		  (Active=true, barra 6px com inset, bounce sempre,
+		  calha direita p/ scrollbar fora da alça de resize,
+		  bordas de resize 12px); clique vira Activated com
+		  guarda de deslocamento/duração (arrastar p/ rolar
+		  não dispara botão/toggle/aba); slider com trava de
+		  direção (vertical rola sem mudar o valor, horizontal
+		  ajusta, toque aplica ao soltar); botão flutuante só
+		  aparece com a janela escondida (não bloqueia a base
+		  da lista; esconder no celular = minimizar)
+		- Ícones redesenhados (traço único, caixa 20 escalável):
+		  casa, grade, engrenagem, batimento, sinal, pin de
+		  mapa, chip, minimizar/maximizar/restaurar/fechar
+		- Capa do mapa no Início: banner 16:9 (teto 180px) com
+		  nome sobreposto em degradê, chips MAPA ATUAL/servidor,
+		  PlaceId e jogadores abaixo; fonte GameThumbnail
+		  (GameId -> PlaceId) com fallback p/ ícone quadrado
+		  (IconImageAssetId -> GameIcon) e placeholder honesto;
+		  detecção PreloadAsync + IsLoaded + timeout, retry
+		  com throttle de 30s, mapa local (Studio) sem tentar
+		- Auditoria: timeout+throttle no nome do mapa e no
+		  avatar, inicial do avatar em UTF-8, FPS não mistura
+		  valor velho ao voltar, conexão do FPS fora da lista
+		  global, tocar na aba ativa dispara retry, rótulos
+		  curtos, altura de label pela largura real da lista
 
 	v0.5.0 — abas com ícone e Início de verdade:
 		- Cada aba da sidebar tem ícone desenhado com Frames (casa,
@@ -214,6 +242,10 @@ local MarketplaceService = nil
 pcall(function()
 	MarketplaceService = game:GetService("MarketplaceService")
 end)
+local ContentProvider = nil
+pcall(function()
+	ContentProvider = game:GetService("ContentProvider")
+end)
 
 -- Guardas de arranque: sem LocalPlayer/PlayerGui não há onde desenhar.
 -- Espera com timeout e avisa claro em vez de travar num WaitForChild
@@ -296,7 +328,7 @@ end)
 
 local CONFIG = {
 	Name = "Bot",
-	Version = "v0.5.0",
+	Version = "v0.6.0",
 	Width = 560,
 	Height = 360,
 	MinWidth = 340,
@@ -342,9 +374,14 @@ local cleaned = false
 -- Dashboard (Início) registra aqui para ligar/desligar as
 -- atualizações ao vivo quando aba/visibilidade/minimizado mudam.
 local onUiStateChanged = nil
+local uiStateWarned = false
 local function notifyUiState()
 	if onUiStateChanged then
-		pcall(onUiStateChanged)
+		local ok, err = pcall(onUiStateChanged)
+		if not ok and not uiStateWarned then
+			uiStateWarned = true
+			warn("[Bot] Erro no dashboard: " .. tostring(err))
+		end
 	end
 end
 
@@ -502,6 +539,39 @@ local function connect(signal, fn)
 	local c = signal:Connect(fn)
 	table.insert(connections, c)
 	return c
+end
+
+-- Clique determinístico dentro de lista/sidebar: Activated (evento
+-- multiplataforma) com guarda própria — arrastar para rolar por cima
+-- de botão/toggle/aba NÃO dispara o callback, sem depender da
+-- arbitragem nativa botão-vs-pan do engine. Toque/mouse que desloca
+-- >16px ou dura >0.8s é gesto de rolagem, não clique. Gamepad e
+-- teclado passam sem guarda. guard=false p/ botões da janela e
+-- flutuante (fora de lista, sem pan para arbitrar).
+local function connectTap(button, fn, guard)
+	local startPos, startClock = nil, nil
+	connect(button.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.Touch
+			or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			startPos, startClock = input.Position, os.clock()
+		end
+	end)
+	connect(button.Activated, function(input)
+		if guard ~= false and input
+			and (input.UserInputType == Enum.UserInputType.Touch
+				or input.UserInputType == Enum.UserInputType.MouseButton1) then
+			if not startPos then
+				return
+			end
+			if (input.Position - startPos).Magnitude > 16 then
+				return
+			end
+			if os.clock() - startClock > 0.8 then
+				return
+			end
+		end
+		fn()
+	end)
 end
 
 -- Enquanto arrasta janela/slider, o jogo não recebe o toque/mouse
@@ -699,117 +769,188 @@ local function addPressScale(button)
 	end)
 end
 
--- Ícones desenhados com Frames (sem depender de glifo de fonte)
-local function buildIcon(holder, kind)
+-- Ícones de linha desenhados com Frames (sem glifo de fonte, sem imagem).
+-- Caixa de desenho 20x20, origem no centro, x p/ direita, y p/ baixo.
+-- Traço único T = 1.8 na caixa 20; tudo escala por size/20.
+-- buildIcon(holder, kind, size) -> setIconColor(color, instant)
+-- size opcional: sem ele, usa holder.AbsoluteSize.X (20 aba, 18
+-- dashboard, 16 botões da janela); passe explícito p/ determinismo.
+local function buildIcon(holder, kind, size)
 	for _, child in ipairs(holder:GetChildren()) do
 		child:Destroy()
 	end
+	if not size or size <= 0 then
+		local ok, absX = pcall(function()
+			return holder.AbsoluteSize.X
+		end)
+		size = (ok and absX and absX > 0) and absX or 20
+	end
+	local atan2 = math.atan2 or math.atan
+	local k = size / 20
+	local T = 1.8 * k
 	local parts = {} -- { obj = ..., isStroke = bool }
-	local function bar(w, h, x, y, rotation)
+
+	-- Retângulo (coordenadas na caixa 20), canto arredondado radius
+	local function bar(w, h, x, y, rotation, radius)
 		local f = create("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.5, x or 0, 0.5, y or 0),
-			Size = UDim2.fromOffset(w, h),
+			Position = UDim2.new(0.5, (x or 0) * k, 0.5, (y or 0) * k),
+			Size = UDim2.fromOffset(w * k, h * k),
 			Rotation = rotation or 0,
 			BackgroundColor3 = THEME.Text,
 			BorderSizePixel = 0,
 			Active = false,
 			ZIndex = 6,
 		}, holder)
-		corner(f, 1)
+		corner(f, (radius or 0.9) * k)
 		table.insert(parts, { obj = f, isStroke = false })
 		return f
 	end
-	local function outline(w, h, x, y)
+
+	-- Segmento de linha entre dois pontos: pill de espessura T com
+	-- pontas redondas; junções entre segmentos viram cantos redondos.
+	local function seg(x1, y1, x2, y2)
+		local dx, dy = x2 - x1, y2 - y1
+		local len = math.sqrt(dx * dx + dy * dy)
+		return bar(len, 1.8, (x1 + x2) / 2, (y1 + y2) / 2,
+			math.deg(atan2(dy, dx)), 0.9)
+	end
+
+	-- Contorno retangular: w/h são a caixa da LINHA CENTRAL do traço
+	-- (UIStroke centrado na borda); radius = raio da linha central.
+	local function box(w, h, x, y, radius)
 		local f = create("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(0.5, x or 0, 0.5, y or 0),
-			Size = UDim2.fromOffset(w, h),
+			Position = UDim2.new(0.5, (x or 0) * k, 0.5, (y or 0) * k),
+			Size = UDim2.fromOffset(w * k, h * k),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Active = false,
 			ZIndex = 6,
 		}, holder)
-		corner(f, 2)
+		corner(f, (radius or 1.6) * k)
 		local s = create("UIStroke", {
 			Color = THEME.Text,
-			Thickness = 1.6,
+			Thickness = T,
 			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 		}, f)
+		pcall(function()
+			s.BorderStrokePosition = Enum.BorderStrokePosition.Center
+		end)
 		table.insert(parts, { obj = s, isStroke = true })
 		return f
 	end
 
-	if kind == "minimize" then
-		bar(12, 2, 0, 3)
-	elseif kind == "plus" then
-		bar(12, 2, 0, 0)
-		bar(2, 12, 0, 0)
-	elseif kind == "maximize" then
-		outline(11, 11, 0, 0)
-	elseif kind == "restore" then
-		outline(9, 9, 2, -2)
-		outline(9, 9, -2, 2)
-	elseif kind == "close" then
-		bar(13, 2, 0, 0, 45)
-		bar(13, 2, 0, 0, -45)
-	elseif kind == "home" then
-		-- Casa: telhado em V invertido, corpo e porta
-		bar(11, 2.4, -4, -3.5, -42)
-		bar(11, 2.4, 4, -3.5, 42)
-		outline(12, 10, 0, 3)
-		bar(3, 6, 0, 5)
+	-- Anel: contorno circular de diâmetro d (linha central)
+	local function ring(d, x, y)
+		return box(d, d, x, y, d / 2)
+	end
+
+	-- Disco sólido de diâmetro d
+	local function dot(d, x, y)
+		return bar(d, d, x, y, 0, d / 2)
+	end
+
+	-- Arco de raio r (linha central) de a0 a a1 graus (y p/ baixo:
+	-- ponto = centro + r*(cos, sin)), em n segmentos pill.
+	local function arc(cx, cy, r, a0, a1, n)
+		local px, py
+		for i = 0, n do
+			local a = math.rad(a0 + (a1 - a0) * i / n)
+			local x, y = cx + r * math.cos(a), cy + r * math.sin(a)
+			if px then
+				seg(px, py, x, y)
+			end
+			px, py = x, y
+		end
+	end
+
+	if kind == "home" then
+		-- Casa: telhado 39°, paredes, porta em U invertido
+		seg(0, -7.5, -7.6, -1.3)
+		seg(0, -7.5, 7.6, -1.3)
+		seg(-7.6, -1.3, -7.6, 7.5)
+		seg(7.6, -1.3, 7.6, 7.5)
+		seg(-7.6, 7.5, 7.6, 7.5)
+		seg(-2.6, 1.1, -2.6, 7.5)
+		seg(2.6, 1.1, 2.6, 7.5)
+		seg(-2.6, 1.1, 2.6, 1.1)
 	elseif kind == "grid" then
-		-- Grade 2x2 de blocos (módulos)
-		bar(7, 7, -4.5, -4.5)
-		bar(7, 7, 4.5, -4.5)
-		bar(7, 7, -4.5, 4.5)
-		bar(7, 7, 4.5, 4.5)
+		-- Grade 2x2: células 6.0, centros +-4.6, respiro visual 1.4
+		for _, cy in ipairs({ -4.6, 4.6 }) do
+			for _, cx in ipairs({ -4.6, 4.6 }) do
+				box(6.0, 6.0, cx, cy, 1.0)
+			end
+		end
 	elseif kind == "settings" then
-		-- Engrenagem: anel, centro e dentes cardinais
-		outline(12, 12, 0, 0)
-		bar(4, 4, 0, 0)
-		bar(2.4, 4, 0, -8)
-		bar(2.4, 4, 0, 8)
-		bar(4, 2.4, -8, 0)
-		bar(4, 2.4, 8, 0)
-	elseif kind == "user" then
-		outline(8, 8, 0, -4)
-		bar(13, 3, 0, 6)
-	elseif kind == "map" then
-		outline(15, 12, 0, 0)
-		bar(3, 3, 0, -1)
-		bar(2, 5, 0, 3)
+		-- Engrenagem: anel externo, 8 dentes radiais, furo central
+		ring(11.8, 0, 0)
+		for i = 0, 7 do
+			local a = math.rad(i * 45)
+			bar(2.7, 3.5, 6.75 * math.sin(a), -6.75 * math.cos(a),
+				i * 45, 0.55)
+		end
+		ring(5.2, 0, 0)
 	elseif kind == "pulse" then
-		-- Linha de batimento (FPS)
-		bar(6, 2.2, -6, 2)
-		bar(7, 2.2, -1, -2, -55)
-		bar(7, 2.2, 3.5, 1, 55)
-		bar(5, 2.2, 7, 2)
+		-- Batimento (FPS)
+		local pts = {
+			{ -7.6, 0 }, { -5.0, 0 }, { -2.4, -6.6 },
+			{ 2.4, 6.6 }, { 5.0, 0 }, { 7.6, 0 },
+		}
+		for i = 1, #pts - 1 do
+			seg(pts[i][1], pts[i][2], pts[i + 1][1], pts[i + 1][2])
+		end
 	elseif kind == "signal" then
-		-- Barras de sinal crescentes (ping)
-		bar(3, 5, -6.5, 4.5)
-		bar(3, 9, -2.2, 2.5)
-		bar(3, 13, 2.2, 0.5)
-		bar(3, 17, 6.5, -1.5)
+		-- Barras crescentes (ping), base comum em y = 7.0
+		local tops = { 2.2, -0.9, -4.0, -7.0 }
+		for i, x in ipairs({ -7.2, -2.4, 2.4, 7.2 }) do
+			seg(x, tops[i], x, 7.0)
+		end
+	elseif kind == "map" then
+		-- Pin: arco de 269.4° entre os pontos de tangência
+		-- (+-4.55, 3.15) do círculo r=6.4 em (0,-1.35) com a
+		-- ponta (0,7.75) — sem arco inferior dentro do V.
+		arc(0, -1.35, 6.4, 44.68, -224.68, 24)
+		seg(-4.55, 3.15, 0, 7.75)
+		seg(4.55, 3.15, 0, 7.75)
+		dot(3.6, 0, -1.35)
 	elseif kind == "cpu" then
-		outline(11, 11, 0, 0)
-		bar(4, 4, 0, 0)
-		bar(2, 4, -4, -8)
-		bar(2, 4, 4, -8)
-		bar(2, 4, -4, 8)
-		bar(2, 4, 4, 8)
+		-- Chip (sistema): corpo, núcleo e 3 pinos por lado
+		box(13.2, 13.2, 0, 0, 1.6)
+		box(5.6, 5.6, 0, 0, 1.0)
+		for _, off in ipairs({ -3.6, 0, 3.6 }) do
+			bar(1.8, 2.8, off, -7.4, 0, 0.5)
+			bar(1.8, 2.8, off, 7.4, 0, 0.5)
+			bar(2.8, 1.8, -7.4, off, 0, 0.5)
+			bar(2.8, 1.8, 7.4, off, 0, 0.5)
+		end
+	elseif kind == "user" then
+		ring(7.2, 0, -4.2)
+		arc(0, 7.6, 6.0, 180, 360, 12)
 	elseif kind == "device" then
-		outline(10, 16, 0, 0)
-		bar(4, 2, 0, 6)
+		box(10.4, 16.0, 0, 0, 2.4)
+		seg(-2.0, 5.8, 2.0, 5.8)
 	elseif kind == "clock" then
-		outline(14, 14, 0, 0)
-		bar(2, 6, 0, -2.5)
-		bar(5, 2, 2, 0)
+		ring(14.8, 0, 0)
+		seg(0, 0, 0, -4.6)
+		seg(0, 0, 3.6, 1.8)
+	elseif kind == "minimize" then
+		seg(-5.5, 0, 5.5, 0)
+	elseif kind == "plus" then
+		seg(-5.5, 0, 5.5, 0)
+		seg(0, -5.5, 0, 5.5)
+	elseif kind == "maximize" then
+		box(11.6, 11.6, 0, 0, 2.2)
+	elseif kind == "restore" then
+		box(9.6, 9.6, 2.2, -2.2, 1.8)
+		box(9.6, 9.6, -2.2, 2.2, 1.8)
+	elseif kind == "close" then
+		seg(-4.6, -4.6, 4.6, 4.6)
+		seg(-4.6, 4.6, 4.6, -4.6)
 	else
 		-- Genérico para aba sem ícone conhecido
-		outline(12, 12, 0, 0)
-		bar(4, 4, 0, 0)
+		box(13.6, 13.6, 0, 0, 3.0)
+		dot(3.6, 0, 0)
 	end
 
 	return function(color, instant)
@@ -901,7 +1042,7 @@ local emergencyButton = create("TextButton", {
 }, gui)
 corner(emergencyButton, 15)
 stroke(emergencyButton, 0.75)
-emergencyButton.MouseButton1Click:Connect(function()
+emergencyButton.Activated:Connect(function()
 	if toggleWindow then
 		toggleWindow()
 	elseif root then
@@ -1089,6 +1230,7 @@ local logo = create("TextLabel", {
 	Font = Enum.Font.GothamBlack,
 	TextSize = 14,
 	BorderSizePixel = 0,
+	Active = false,
 	ZIndex = 4,
 }, titleBar)
 corner(logo, 7)
@@ -1096,7 +1238,9 @@ corner(logo, 7)
 create("TextLabel", {
 	Name = "Title",
 	Position = UDim2.fromOffset(44, 5),
-	Size = UDim2.new(0, 200, 0, 18),
+	Size = UDim2.new(1, -180, 0, 18),
+	Active = false,
+	TextTruncate = Enum.TextTruncate.AtEnd,
 	BackgroundTransparency = 1,
 	Text = CONFIG.Name,
 	TextColor3 = THEME.Text,
@@ -1109,7 +1253,9 @@ create("TextLabel", {
 create("TextLabel", {
 	Name = "Version",
 	Position = UDim2.fromOffset(44, 23),
-	Size = UDim2.new(0, 200, 0, 12),
+	Size = UDim2.new(1, -180, 0, 12),
+	Active = false,
+	TextTruncate = Enum.TextTruncate.AtEnd,
 	BackgroundTransparency = 1,
 	Text = CONFIG.Version,
 	TextColor3 = THEME.TextMuted,
@@ -1130,6 +1276,7 @@ local function windowButton(name, iconKind, order)
 		Text = "",
 		AutoButtonColor = false,
 		BorderSizePixel = 0,
+		Active = true,
 		ZIndex = 5,
 	}, titleBar)
 	corner(button, 8)
@@ -1146,7 +1293,7 @@ local function windowButton(name, iconKind, order)
 		ZIndex = 6,
 	}, button)
 
-	local setIconColor = buildIcon(holder, iconKind)
+	local setIconColor = buildIcon(holder, iconKind, 16)
 	addButtonEffects(button, {
 		normal = THEME.Surface,
 		hover = THEME.SurfaceActive,
@@ -1158,7 +1305,7 @@ local function windowButton(name, iconKind, order)
 	})
 
 	return button, holder, function(kind)
-		setIconColor = buildIcon(holder, kind)
+		setIconColor = buildIcon(holder, kind, 16)
 	end
 end
 
@@ -1225,10 +1372,14 @@ local sidebarList = create("ScrollingFrame", {
 	Size = UDim2.new(1, 0, 1, -34),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
-	ScrollBarThickness = 3,
+	ScrollBarThickness = 6,
 	ScrollBarImageColor3 = THEME.SurfaceActive,
-	ScrollBarImageTransparency = 0.55,
+	ScrollBarImageTransparency = 0.35,
 	ScrollingDirection = Enum.ScrollingDirection.Y,
+	ScrollingEnabled = true,
+	ElasticBehavior = Enum.ElasticBehavior.Always,
+	VerticalScrollBarInset = Enum.ScrollBarInset.Always,
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
 	CanvasSize = UDim2.new(0, 0, 0, 0),
 	Active = true,
 	ZIndex = 2,
@@ -1251,6 +1402,7 @@ create("TextLabel", {
 	TextSize = 10,
 	TextXAlignment = Enum.TextXAlignment.Left,
 	TextTruncate = Enum.TextTruncate.AtEnd,
+	Active = false,
 	ZIndex = 2,
 }, sidebar)
 
@@ -1273,7 +1425,7 @@ local watermark = create("TextLabel", {
 	BackgroundTransparency = 1,
 	Text = CONFIG.Name,
 	TextColor3 = THEME.Text,
-	TextTransparency = 0.95,
+	TextTransparency = 0.96,
 	Font = Enum.Font.GothamBlack,
 	TextSize = 40,
 	TextXAlignment = Enum.TextXAlignment.Right,
@@ -1299,7 +1451,7 @@ local resizeEdgeRight = create("TextButton", {
 	Name = "ResizeEdgeRight",
 	AnchorPoint = Vector2.new(1, 0),
 	Position = UDim2.new(1, 0, 0, CONFIG.TitleBarHeight),
-	Size = UDim2.new(0, 16, 1, -CONFIG.TitleBarHeight - 40),
+	Size = UDim2.new(0, 12, 1, -CONFIG.TitleBarHeight - 40),
 	BackgroundTransparency = 1,
 	Text = "",
 	AutoButtonColor = false,
@@ -1312,7 +1464,7 @@ local resizeEdgeBottom = create("TextButton", {
 	Name = "ResizeEdgeBottom",
 	AnchorPoint = Vector2.new(0, 1),
 	Position = UDim2.new(0, 0, 1, 0),
-	Size = UDim2.new(1, -40, 0, 16),
+	Size = UDim2.new(1, -40, 0, 12),
 	BackgroundTransparency = 1,
 	Text = "",
 	AutoButtonColor = false,
@@ -1333,6 +1485,7 @@ local sizeIndicator = create("TextLabel", {
 	TextSize = 11,
 	BorderSizePixel = 0,
 	Visible = false,
+	Active = false,
 	ZIndex = 8,
 }, window)
 corner(sizeIndicator, 11)
@@ -1722,15 +1875,15 @@ local function setVisible(visible)
 	endAnim(token)
 end
 
-connect(minimizeButton.MouseButton1Click, function()
+connectTap(minimizeButton, function()
 	task.spawn(minimize)
-end)
-connect(maximizeButton.MouseButton1Click, function()
+end, false)
+connectTap(maximizeButton, function()
 	task.spawn(maximize)
-end)
-connect(closeButton.MouseButton1Click, function()
+end, false)
+connectTap(closeButton, function()
 	task.spawn(close)
-end)
+end, false)
 
 local lastTitleClick = -10
 connect(dragArea.InputBegan, function(input)
@@ -1787,13 +1940,15 @@ addButtonEffects(floatButton, {
 	normalText = THEME.Text,
 	hoverText = THEME.TextDark,
 })
-connect(floatButton.MouseButton1Click, function()
+connectTap(floatButton, function()
 	task.spawn(setVisible, not state.visible)
-end)
--- Maximizada e visível: o botão flutuante sairia de dentro da janela.
--- Escondida (maximizada ou não): ele é o caminho de volta no celular.
+end, false)
+-- Só com a janela escondida (v0.6.0, scroll): visível, ele ficava
+-- sobre a base da lista no celular e o gesto ali não rolava (e um
+-- toque escondia a UI). Esconder no celular = minimizar na titlebar;
+-- escondida (RightShift/API), o flutuante é o caminho de volta.
 updateFloatButton = function()
-	floatButton.Visible = (not state.maximized) or (not state.visible)
+	floatButton.Visible = not state.visible
 end
 updateFloatButton()
 publishToggle(function()
@@ -2238,7 +2393,16 @@ local activeTab = nil
 
 local layoutPages -- definido abaixo, usado por selectTab
 local function selectTab(tab)
-	if state.closed or activeTab == tab then
+	if state.closed then
+		return
+	end
+	if activeTab == tab then
+		-- Re-tap na aba ativa: retry do dashboard (com throttle) e
+		-- canvas recalculado, sem trocar de aba nem rolar ao topo.
+		if tab.UpdateCanvas then
+			tab.UpdateCanvas()
+		end
+		notifyUiState()
 		return
 	end
 	resetHover()
@@ -2277,14 +2441,36 @@ local function selectTab(tab)
 	if layoutPages then
 		layoutPages(true)
 	end
+	if tab.UpdateCanvas then
+		tab.UpdateCanvas()
+	end
 	notifyUiState()
 end
 
 -- Altura dinâmica simples para label longo: quebra de linha ligada e
 -- card mais alto conforme o tamanho do texto (sem truncar).
-local function estimatedLines(text, charsPerLine)
-	local length = #tostring(text or "")
-	return math.max(1, math.min(3, math.ceil(length / charsPerLine)))
+local function estimatedLines(text, charsPerLine, tab, reserve, fontSize)
+	local str = tostring(text or "")
+	local length = #str
+	pcall(function()
+		length = utf8.len(str) or length
+	end)
+	-- Largura real da lista quando conhecida: na coluna 640 sobrava
+	-- altura vazia; em card estreito o texto vazava p/ o próximo.
+	if tab and tab.List then
+		local listWidth = 0
+		pcall(function()
+			listWidth = tab.List.AbsoluteSize.X
+		end)
+		if listWidth and listWidth > 80 then
+			local usable = math.min(listWidth, CONFIG.MaxContentWidth)
+				- (reserve or 48)
+			local perChar = (fontSize or 13) * 0.52
+			charsPerLine = math.clamp(
+				math.floor(usable / perChar), 10, 110)
+		end
+	end
+	return math.max(1, math.min(5, math.ceil(length / charsPerLine)))
 end
 
 local function newCard(tab, height)
@@ -2296,7 +2482,10 @@ local function newCard(tab, height)
 		BackgroundColor3 = THEME.Surface,
 		BackgroundTransparency = 0.12,
 		BorderSizePixel = 0,
-		Active = true,
+		-- Passivo (v0.6.0): card Active cobria ~90% da lista e
+		-- sinkava o gesto de rolagem no celular. Quem sinka é a
+		-- lista; janela/body Active seguram o input do jogo.
+		Active = false,
 		ZIndex = 3,
 	}, tab.List)
 	corner(card, 10)
@@ -2327,11 +2516,13 @@ local function cardLabel(card, text, widthOffset, height)
 		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Center,
+		Active = false,
 		ZIndex = 4,
 	}, card)
 end
 
 local lastPagesWidth = nil
+local onContentWidthChanged = nil -- dashboard: altura da capa do mapa
 layoutPages = function(force)
 	-- Coluna central com teto que vale também maximizado. O teto
 	-- antigo (840) era maior que a área de páginas do celular em
@@ -2347,7 +2538,23 @@ layoutPages = function(force)
 		return
 	end
 	lastPagesWidth = width
+	if width >= available - 0.5 then
+		-- Celular (coluna não limita): calha de 14px à direita p/
+		-- scrollbar ficar fora da alça de resize de 12px.
+		activeTab.List.AnchorPoint = Vector2.new(0, 0)
+		activeTab.List.Position = UDim2.new(0, 0, 0, 0)
+		width = math.max(available - 14, 80)
+	else
+		activeTab.List.AnchorPoint = Vector2.new(0.5, 0)
+		activeTab.List.Position = UDim2.new(0.5, 0, 0, 0)
+	end
 	activeTab.List.Size = UDim2.new(0, width, 1, 0)
+	if onContentWidthChanged then
+		pcall(onContentWidthChanged, width)
+	end
+	if activeTab.UpdateCanvas then
+		activeTab.UpdateCanvas()
+	end
 end
 connect(pagesHolder:GetPropertyChangedSignal("AbsoluteSize"), function()
 	layoutPages(false)
@@ -2363,6 +2570,7 @@ local function layoutBody(force)
 	if windowWidth < 10 then
 		windowWidth = rootSize().X
 	end
+	windowWidth = math.floor(windowWidth + 0.5)
 	if not force and lastLayoutWidth == windowWidth then
 		return
 	end
@@ -2441,7 +2649,7 @@ function Bot.CreateTab(a, b, c)
 		Active = false,
 		ZIndex = 4,
 	}, button)
-	local setIconColor = buildIcon(iconHolder, iconKind)
+	local setIconColor = buildIcon(iconHolder, iconKind, 20)
 	setIconColor(THEME.TextMuted, true)
 
 	local label = create("TextLabel", {
@@ -2466,7 +2674,7 @@ function Bot.CreateTab(a, b, c)
 	local labelConstraint = nil
 	pcall(function()
 		labelConstraint = create("UITextSizeConstraint", {
-			MinTextSize = 9,
+			MinTextSize = 8,
 			MaxTextSize = sidebar.Size.X.Offset >= 150 and 13 or 12,
 		}, label)
 	end)
@@ -2499,11 +2707,19 @@ function Bot.CreateTab(a, b, c)
 		Size = UDim2.fromScale(1, 1),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
-		ScrollBarThickness = 3,
+		ScrollBarThickness = 6,
 		ScrollBarImageColor3 = THEME.SurfaceActive,
-		ScrollBarImageTransparency = 0.55,
+		ScrollBarImageTransparency = 0.35,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollingEnabled = true,
+		ElasticBehavior = Enum.ElasticBehavior.Always,
+		VerticalScrollBarInset = Enum.ScrollBarInset.Always,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		CanvasSize = UDim2.new(0, 0, 0, 0),
+		-- A lista sinka o gesto (cards passivos dentro dela):
+		-- pan nativo + câmera/thumbstick parados, sem CAS sink
+		-- de scroll (sink de Touch mataria o pan/botões).
+		Active = true,
 		ZIndex = 2,
 	}, page)
 	padding(list, 12)
@@ -2511,7 +2727,8 @@ function Bot.CreateTab(a, b, c)
 		Padding = UDim.new(0, 8),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, list)
-	-- Canvas manual: AutomaticCanvasSize ignora o padding inferior
+	-- Canvas manual (+24 de respiro inferior); AutomaticCanvasSize.Y
+	-- fica como rede de segurança (AbsoluteCanvasSize = maior dos dois).
 	local function updateCanvas()
 		list.CanvasSize = UDim2.fromOffset(0, layout.AbsoluteContentSize.Y + 24)
 	end
@@ -2529,6 +2746,7 @@ function Bot.CreateTab(a, b, c)
 		Indicator = indicator,
 		Page = page,
 		List = list,
+		UpdateCanvas = updateCanvas,
 		NextOrder = 0,
 		IsActive = false,
 	}
@@ -2539,7 +2757,7 @@ function Bot.CreateTab(a, b, c)
 			return nil
 		end
 		tab.NextOrder = tab.NextOrder + 1
-		local lines = estimatedLines(text, 42)
+		local lines = estimatedLines(text, 42, tab, 58, 11)
 		local holder = create("Frame", {
 			Name = "Label" .. tab.NextOrder,
 			LayoutOrder = tab.NextOrder,
@@ -2570,6 +2788,7 @@ function Bot.CreateTab(a, b, c)
 			TextWrapped = true,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextYAlignment = Enum.TextYAlignment.Center,
+			Active = false,
 			ZIndex = 3,
 		}, holder)
 		return holder
@@ -2585,7 +2804,7 @@ function Bot.CreateTab(a, b, c)
 		if state.closed then
 			return nil
 		end
-		local lines = estimatedLines(text, 30)
+		local lines = estimatedLines(text, 30, tab, 126, 13)
 		local card = newCard(tab, 40 + (lines - 1) * 16)
 		cardLabel(card, text, -96)
 		local btn = create("TextButton", {
@@ -2599,6 +2818,7 @@ function Bot.CreateTab(a, b, c)
 			TextSize = 12,
 			AutoButtonColor = false,
 			BorderSizePixel = 0,
+			Active = true,
 			ZIndex = 4,
 		}, card)
 		corner(btn, 8)
@@ -2609,7 +2829,7 @@ function Bot.CreateTab(a, b, c)
 			normalText = THEME.Text,
 			hoverText = THEME.TextDark,
 		})
-		connect(btn.MouseButton1Click, function()
+		connectTap(btn, function()
 			if callback and not state.closed then
 				task.spawn(callback)
 			end
@@ -2627,7 +2847,7 @@ function Bot.CreateTab(a, b, c)
 		if state.closed then
 			return nil
 		end
-		local lines = estimatedLines(text, 32)
+		local lines = estimatedLines(text, 32, tab, 106, 13)
 		local card = newCard(tab, 40 + (lines - 1) * 16)
 		cardLabel(card, text, -76)
 		local stateOn = default == true
@@ -2641,6 +2861,7 @@ function Bot.CreateTab(a, b, c)
 			Text = "",
 			AutoButtonColor = false,
 			BorderSizePixel = 0,
+			Active = true,
 			ZIndex = 4,
 		}, card)
 		corner(track, 12)
@@ -2667,7 +2888,7 @@ function Bot.CreateTab(a, b, c)
 			}, Enum.EasingStyle.Quint)
 		end
 
-		connect(track.MouseButton1Click, function()
+		connectTap(track, function()
 			if state.closed then
 				return
 			end
@@ -2774,7 +2995,7 @@ function Bot.CreateTab(a, b, c)
 
 		local value = snap(default == nil and minValue or default)
 
-		local lines = estimatedLines(text, 30)
+		local lines = estimatedLines(text, 30, tab, 100, 13)
 		local extra = (lines - 1) * 16
 		local card = newCard(tab, 58 + extra)
 		local label = cardLabel(card, text, -70, 30 + extra)
@@ -2791,6 +3012,7 @@ function Bot.CreateTab(a, b, c)
 			Font = Enum.Font.GothamBold,
 			TextSize = 13,
 			TextXAlignment = Enum.TextXAlignment.Right,
+			Active = false,
 			ZIndex = 4,
 		}, card)
 
@@ -2803,6 +3025,7 @@ function Bot.CreateTab(a, b, c)
 			Text = "",
 			AutoButtonColor = false,
 			BorderSizePixel = 0,
+			Active = true,
 			ZIndex = 4,
 		}, card)
 
@@ -2868,21 +3091,45 @@ function Bot.CreateTab(a, b, c)
 			applyValue(minValue + range * alpha, true)
 		end
 
-		-- Dono único, igual ao drag da janela: segundo dedo ignorado,
-		-- só o dono move/encerra, foco perdido encerra.
+		-- Trava de direção (v0.6.0, scroll): não captura nem sinka no
+		-- InputBegan. Após 8px decide: horizontal = slider (sink +
+		-- setFromX); vertical = rolagem manual da lista via
+		-- CanvasPosition, sem mudar o valor (sem momentum nesse
+		-- caminho). Toque sem arrasto aplica no release. Dono único:
+		-- segundo dedo ignorado, foco perdido encerra sem aplicar.
 		local sliderOwner = nil
 		local sliderController = {}
-		local function endSlider()
+		local sliderMode = nil -- nil | "slider" | "scroll"
+		local sliderStartPos = nil
+		local sliderStartCanvasY = 0
+		local sliderSinkOn = false
+		local function endSlider(applyTap, endPos)
 			if not sliderOwner then
 				return
 			end
+			local mode = sliderMode
 			sliderOwner = nil
+			sliderMode = nil
+			sliderStartPos = nil
 			if inputOwner == sliderController then
 				inputOwner = nil
 			end
 			dragEnders[endSlider] = nil
-			sinkGameInput(false)
+			if sliderSinkOn then
+				sliderSinkOn = false
+				sinkGameInput(false)
+			end
 			tween(knob, 0.15, { Size = UDim2.fromOffset(14, 14) })
+			if applyTap and mode == nil and endPos then
+				setFromX(endPos.X)
+			end
+		end
+		local function captureSlider()
+			sliderMode = "slider"
+			sliderSinkOn = true
+			sinkGameInput(true)
+			tween(knob, 0.15, { Size = UDim2.fromOffset(18, 18) },
+				Enum.EasingStyle.Quint)
 		end
 
 		connect(hit.InputBegan, function(input)
@@ -2893,20 +3140,44 @@ function Bot.CreateTab(a, b, c)
 				sliderOwner = input
 				inputOwner = sliderController
 				dragEnders[endSlider] = true
-				sinkGameInput(true)
-				tween(knob, 0.15, { Size = UDim2.fromOffset(18, 18) },
-					Enum.EasingStyle.Quint)
-				setFromX(input.Position.X)
+				sliderMode = nil
+				sliderStartPos = input.Position
+				pcall(function()
+					sliderStartCanvasY = tab.List.CanvasPosition.Y
+				end)
 			end
 		end)
 		connect(UserInputService.InputChanged, function(input)
-			if sliderOwner and ownerMoved(sliderOwner, input) then
+			if not sliderOwner or not ownerMoved(sliderOwner, input) then
+				return
+			end
+			if sliderMode == "slider" then
 				setFromX(input.Position.X)
+			elseif sliderMode == "scroll" then
+				local maxY = math.max(0,
+					tab.List.CanvasSize.Y.Offset
+						- tab.List.AbsoluteSize.Y)
+				local targetY = math.clamp(
+					sliderStartCanvasY
+						+ (sliderStartPos.Y - input.Position.Y),
+					0, maxY)
+				tab.List.CanvasPosition = Vector2.new(0, targetY)
+			elseif sliderStartPos then
+				local dx = input.Position.X - sliderStartPos.X
+				local dy = input.Position.Y - sliderStartPos.Y
+				if math.sqrt(dx * dx + dy * dy) > 8 then
+					if math.abs(dx) >= math.abs(dy) then
+						captureSlider()
+						setFromX(input.Position.X)
+					else
+						sliderMode = "scroll"
+					end
+				end
 			end
 		end)
 		connect(UserInputService.InputEnded, function(input)
 			if sliderOwner and ownerEnded(sliderOwner, input) then
-				endSlider()
+				endSlider(true, input.Position)
 			end
 		end)
 		connect(hit.MouseEnter, function()
@@ -2942,7 +3213,7 @@ function Bot.CreateTab(a, b, c)
 		return obj
 	end
 
-	connect(button.MouseButton1Click, function()
+	connectTap(button, function()
 		selectTab(tab)
 	end)
 	connect(button.MouseEnter, function()
@@ -3043,7 +3314,9 @@ local function buildDashboard(homeTab)
 			BackgroundColor3 = THEME.Surface,
 			BackgroundTransparency = 0.12,
 			BorderSizePixel = 0,
-			Active = true,
+			-- Passivo: dashboard é quase só cards; Active aqui
+			-- sinkava o gesto de rolagem (causa do scroll ruim).
+			Active = false,
 			ZIndex = 3,
 		}, parent)
 		corner(card, 10)
@@ -3051,12 +3324,14 @@ local function buildDashboard(homeTab)
 		return card
 	end
 	local function infoRow(card, y, labelText, valueName, initial)
-		dashText(card, "RowLabel", UDim2.fromOffset(14, y),
-			UDim2.new(0.45, -14, 0, 20), labelText, 12,
-			Enum.Font.GothamMedium, THEME.TextMuted)
-		return dashText(card, valueName, UDim2.new(0.45, 0, 0, y),
-			UDim2.new(0.55, -14, 0, 20), initial, 12,
-			Enum.Font.GothamBold, THEME.Text, Enum.TextXAlignment.Right)
+		local nameLabel = dashText(card, "RowLabel",
+			UDim2.fromOffset(14, y), UDim2.new(0.40, -14, 0, 20),
+			labelText, 12, Enum.Font.GothamMedium, THEME.TextMuted)
+		local valueLabel = dashText(card, valueName,
+			UDim2.new(0.40, 0, 0, y), UDim2.new(0.60, -14, 0, 20),
+			initial, 12, Enum.Font.GothamBold, THEME.Text,
+			Enum.TextXAlignment.Right)
+		return valueLabel, nameLabel
 	end
 	local function cardHeader(card, iconKind, title)
 		local holder = create("Frame", {
@@ -3068,7 +3343,7 @@ local function buildDashboard(homeTab)
 			Active = false,
 			ZIndex = 4,
 		}, card)
-		buildIcon(holder, iconKind)(THEME.TextMuted, true)
+		buildIcon(holder, iconKind, 18)(THEME.TextMuted, true)
 		dashText(card, "CardTitle", UDim2.fromOffset(38, 8),
 			UDim2.new(1, -52, 0, 20), title, 11, Enum.Font.GothamBold,
 			THEME.TextMuted)
@@ -3090,6 +3365,9 @@ local function buildDashboard(homeTab)
 	local placeId = safe(function()
 		return tonumber(game.PlaceId)
 	end, 0) or 0
+	local gameId = safe(function()
+		return tonumber(game.GameId)
+	end, 0) or 0
 
 	homeTab:AddLabel("INÍCIO — VISÃO GERAL")
 
@@ -3110,8 +3388,19 @@ local function buildDashboard(homeTab)
 	stroke(avatarHolder, 0.8)
 	-- Placeholder elegante: inicial do apelido atrás da imagem;
 	-- se o thumbnail não carregar, é ele que aparece.
+	-- Inicial em UTF-8: sub(1,1) é byte e quebrava acento/emoji.
+	local avatarInitial = "J"
+	pcall(function()
+		local secondByte = utf8.offset(displayName, 2)
+		local first = secondByte
+			and string.sub(displayName, 1, secondByte - 1)
+			or displayName
+		if first ~= "" then
+			avatarInitial = string.upper(first)
+		end
+	end)
 	dashText(avatarHolder, "AvatarInitial", UDim2.fromOffset(0, 0),
-		UDim2.new(1, 0, 1, 0), string.upper(string.sub(displayName, 1, 1)),
+		UDim2.new(1, 0, 1, 0), avatarInitial,
 		30, Enum.Font.GothamBlack, THEME.TextMuted,
 		Enum.TextXAlignment.Center).TextYAlignment = Enum.TextYAlignment.Center
 	local avatarImage = create("ImageLabel", {
@@ -3120,7 +3409,7 @@ local function buildDashboard(homeTab)
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Image = userId > 0 and string.format(
-			"rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", userId) or "",
+			"rbxthumb://type=AvatarHeadShot&id=%.0f&w=150&h=150", userId) or "",
 		ScaleType = Enum.ScaleType.Crop,
 		Active = false,
 		ZIndex = 5,
@@ -3133,7 +3422,7 @@ local function buildDashboard(homeTab)
 		Enum.Font.GothamMedium, THEME.TextMuted)
 	dashText(profile, "UserIdValue", UDim2.fromOffset(94, 60),
 		UDim2.new(1, -108, 0, 16),
-		userId > 0 and ("UserId: " .. userId) or "UserId: —", 11,
+		userId > 0 and string.format("UserId: %.0f", userId) or "UserId: —", 11,
 		Enum.Font.Gotham, THEME.TextMuted)
 
 	-- FPS + Ping lado a lado
@@ -3150,7 +3439,7 @@ local function buildDashboard(homeTab)
 			Active = false,
 			ZIndex = 4,
 		}, card)
-		buildIcon(holder, iconKind)(THEME.TextMuted, true)
+		buildIcon(holder, iconKind, 18)(THEME.TextMuted, true)
 		dashText(card, "StatTitle", UDim2.fromOffset(38, 9),
 			UDim2.new(1, -50, 0, 18), title, 11, Enum.Font.GothamBold,
 			THEME.TextMuted)
@@ -3160,26 +3449,159 @@ local function buildDashboard(homeTab)
 	local fpsValue = statCard(0, 0, "pulse", "FPS", "FpsValue")
 	local pingValue = statCard(0.5, 4, "signal", "PING", "PingValue")
 
-	-- Mapa atual
-	local mapHolder = dashHolder(112)
+	-- Mapa atual: capa (banner 16:9 com teto) + nome sobreposto
+	-- em degradê + chips; PlaceId/Jogadores abaixo. Banner e
+	-- filhos Active=false: não bloqueiam o scroll da lista.
+	local mapHolder = dashHolder(246)
 	local mapCard = dashCard(mapHolder, UDim2.fromOffset(0, 0),
 		UDim2.new(1, 0, 1, 0))
-	cardHeader(mapCard, "map", "MAPA ATUAL")
-	local mapName = dashText(mapCard, "MapName", UDim2.fromOffset(14, 30),
-		UDim2.new(1, -28, 0, 24), "Carregando mapa…", 16,
-		Enum.Font.GothamBlack)
-	local placeValue = infoRow(mapCard, 58, "PlaceId", "PlaceIdValue",
-		placeId > 0 and tostring(placeId) or "—")
-	local playersValue = infoRow(mapCard, 80, "Jogadores no servidor",
-		"PlayersValue", "—")
+	local banner = create("Frame", {
+		Name = "MapBanner",
+		Position = UDim2.fromOffset(8, 8),
+		Size = UDim2.new(1, -16, 0, 180),
+		BackgroundColor3 = THEME.Track,
+		BackgroundTransparency = 0.3,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		Active = false,
+		ZIndex = 3,
+	}, mapCard)
+	corner(banner, 8)
+	stroke(banner, 0.85)
+	-- Placeholder atrás da imagem: ícone + estado do carregamento.
+	local coverPlaceholder = create("Frame", {
+		Name = "CoverPlaceholder",
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundColor3 = THEME.Track,
+		BackgroundTransparency = 0.3,
+		BorderSizePixel = 0,
+		Active = false,
+		ZIndex = 1,
+	}, banner)
+	corner(coverPlaceholder, 8)
+	local coverIconHolder = create("Frame", {
+		Name = "CoverIcon",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, -14),
+		Size = UDim2.fromOffset(30, 30),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Active = false,
+		ZIndex = 2,
+	}, coverPlaceholder)
+	buildIcon(coverIconHolder, "map", 30)(THEME.TextMuted, true)
+	local coverStatus = dashText(coverPlaceholder, "CoverStatus",
+		UDim2.new(0.5, -110, 0.5, 6), UDim2.fromOffset(220, 16),
+		"Carregando capa…", 11, Enum.Font.GothamMedium,
+		THEME.TextMuted, Enum.TextXAlignment.Center)
+	coverStatus.ZIndex = 2
+	local bannerImage = create("ImageLabel", {
+		Name = "MapCover",
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Image = "",
+		ImageTransparency = 1,
+		ScaleType = Enum.ScaleType.Crop,
+		Active = false,
+		ZIndex = 2,
+	}, banner)
+	corner(bannerImage, 8)
+	-- Degradê preto na base p/ o nome ler sobre qualquer capa.
+	-- UICorner no pai não recorta filho arredondado: corner em
+	-- placeholder, imagem e degradê (inset 8, não flush no topo).
+	local bannerGradient = create("Frame", {
+		Name = "MapGradient",
+		Size = UDim2.new(1, 0, 1, 0),
+		BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+		BorderSizePixel = 0,
+		Active = false,
+		ZIndex = 3,
+	}, banner)
+	corner(bannerGradient, 8)
+	create("UIGradient", {
+		Rotation = 90,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.5, 0.6),
+			NumberSequenceKeypoint.new(1, 0.18),
+		}),
+	}, bannerGradient)
+	local function bannerChip(name, anchorX, posX, width, text)
+		local chip = create("Frame", {
+			Name = name,
+			AnchorPoint = Vector2.new(anchorX, 0),
+			Position = UDim2.new(anchorX, posX, 0, 8),
+			Size = UDim2.fromOffset(width, 20),
+			BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+			BackgroundTransparency = 0.45,
+			BorderSizePixel = 0,
+			Active = false,
+			ZIndex = 4,
+		}, banner)
+		corner(chip, 10)
+		stroke(chip, 0.8)
+		local label = dashText(chip, name .. "Text",
+			UDim2.fromOffset(8, 0), UDim2.new(1, -16, 1, 0), text, 10,
+			Enum.Font.GothamBold, THEME.Text,
+			Enum.TextXAlignment.Center)
+		label.ZIndex = 5
+		return label
+	end
+	bannerChip("MapChip", 0, 8, 96, "MAPA ATUAL")
 	local jobId = safe(function()
 		return tostring(game.JobId or "")
 	end, "")
-	dashText(mapCard, "JobIdValue", UDim2.new(0.45, 0, 0, 8),
-		UDim2.new(0.55, -14, 0, 20),
+	bannerChip("JobChip", 1, -8, 150,
 		jobId ~= "" and ("Servidor: " .. string.sub(jobId, 1, 8) .. "…")
-			or "Servidor: local",
-		11, Enum.Font.Gotham, THEME.TextMuted, Enum.TextXAlignment.Right)
+			or "Servidor: local")
+	local mapName = dashText(banner, "MapName",
+		UDim2.new(0, 12, 1, -10), UDim2.new(1, -24, 0, 24),
+		placeId > 0 and "Carregando mapa…" or "Mapa local (Studio)",
+		17, Enum.Font.GothamBlack)
+	mapName.AnchorPoint = Vector2.new(0, 1)
+	mapName.ZIndex = 5
+	mapName.TextStrokeTransparency = 0.55
+	local placeValue, placeLabel = infoRow(mapCard, 196, "PlaceId",
+		"PlaceIdValue", placeId > 0 and string.format("%.0f", placeId)
+			or "—")
+	local playersValue, playersLabel = infoRow(mapCard, 218,
+		"Jogadores", "PlayersValue", "—")
+
+	-- Altura do banner segue a largura da coluna (16:9, teto
+	-- 180px p/ capa não dominar maximizado; Crop corta topo/base
+	-- sem deformar). Offset explícito, sem UIAspectRatioConstraint
+	-- brigando com a UIListLayout. Só mexe se a altura inteira
+	-- mudar (layout roda por frame no tween de maximizar).
+	local lastBannerHeight = nil
+	local lastBannerWidth = nil
+	local function layoutMapCard(listWidth)
+		-- card = lista - padding (24) - inset da scrollbar (6)
+		local cardWidth = math.max(listWidth - 30, 120)
+		local bannerWidth = math.min(cardWidth - 16, 560)
+		local bannerHeight = math.clamp(
+			math.floor(bannerWidth * 9 / 16 + 0.5), 92, 180)
+		-- Guard por altura E largura: no teto de 180 a altura não
+		-- muda ao maximizar, mas a largura do banner precisa ir.
+		if bannerHeight == lastBannerHeight
+			and bannerWidth == lastBannerWidth then
+			return
+		end
+		lastBannerHeight = bannerHeight
+		lastBannerWidth = bannerWidth
+		banner.Size = UDim2.fromOffset(bannerWidth, bannerHeight)
+		banner.Position = UDim2.fromOffset(
+			math.floor((cardWidth - bannerWidth) / 2), 8)
+		placeLabel.Position = UDim2.fromOffset(14, bannerHeight + 16)
+		placeValue.Position = UDim2.new(0.40, 0, 0, bannerHeight + 16)
+		playersLabel.Position = UDim2.fromOffset(14, bannerHeight + 38)
+		playersValue.Position = UDim2.new(0.40, 0, 0, bannerHeight + 38)
+		mapHolder.Size = UDim2.new(1, 0, 0, bannerHeight + 66)
+		if homeTab.UpdateCanvas then
+			homeTab.UpdateCanvas()
+		end
+	end
+	onContentWidthChanged = layoutMapCard
 
 	-- Sistema: executor, plataforma, versão, sessão
 	local systemHolder = dashHolder(132)
@@ -3188,13 +3610,13 @@ local function buildDashboard(homeTab)
 	cardHeader(systemCard, "cpu", "SISTEMA")
 	local executorDisplay = executorName == "desconhecido"
 		and "Desconhecido" or executorName
-	local executorValue = infoRow(systemCard, 34, "Executor",
+	infoRow(systemCard, 34, "Executor",
 		"ExecutorValue", executorDisplay)
 	local platformValue = infoRow(systemCard, 58, "Plataforma",
 		"PlatformValue", "—")
-	infoRow(systemCard, 82, "Versão do Bot", "BotVersionValue",
+	infoRow(systemCard, 82, "Bot", "BotVersionValue",
 		CONFIG.Version)
-	local sessionValue = infoRow(systemCard, 106, "Tempo de sessão",
+	local sessionValue = infoRow(systemCard, 106, "Sessão",
 		"SessionValue", "00:00")
 
 	-- Plataforma: GetPlatform é RobloxScriptSecurity (executor pode
@@ -3237,40 +3659,238 @@ local function buildDashboard(homeTab)
 	-- Avatar assíncrono: o rbxthumb direto já está na imagem (a
 	-- engine carrega sozinha); GetUserThumbnailAsync confirma a URL
 	-- pronta sem travar a abertura. Falha = placeholder continua.
-	local avatarRequested = false
+	local avatarState = "idle" -- idle | loading | loaded | failed
+	local avatarAttempt = 0
+	local avatarFailedAt = -math.huge
 	local function ensureAvatar()
-		if avatarRequested or userId <= 0 then
+		if avatarState == "loading" or avatarState == "loaded"
+			or userId <= 0 then
 			return
 		end
-		avatarRequested = true
+		if avatarState == "failed"
+			and os.clock() - avatarFailedAt < 30 then
+			return
+		end
+		avatarState = "loading"
+		avatarAttempt = avatarAttempt + 1
+		local attempt = avatarAttempt
+		task.delay(10, function()
+			if attempt == avatarAttempt
+				and avatarState == "loading" and alive() then
+				avatarState = "failed"
+				avatarFailedAt = os.clock()
+			end
+		end)
 		task.spawn(function()
 			local ok, content, isReady = pcall(function()
 				return Players:GetUserThumbnailAsync(userId,
 					Enum.ThumbnailType.HeadShot,
 					Enum.ThumbnailSize.Size150x150)
 			end)
+			if not alive() then
+				return
+			end
 			if ok and isReady and type(content) == "string"
-				and content ~= "" and alive() then
+				and content ~= "" then
+				-- Sucesso tardio (após timeout) ainda aplica.
+				avatarState = "loaded"
+				avatarAttempt = avatarAttempt + 1
 				avatarImage.Image = content
+			elseif attempt == avatarAttempt
+				and avatarState == "loading" then
+				avatarState = "failed"
+				avatarFailedAt = os.clock()
 			end
 		end)
+	end
+
+	-- Capa do mapa: GameThumbnail 16:9 primeiro (GameId da doc
+	-- atual, PlaceId da antiga/uso real); ícone quadrado só como
+	-- fallback (IconImageAssetId do produto, depois GameIcon).
+	-- Detecção redundante por tentativa (PreloadAsync + IsLoaded
+	-- + timeout 7s, token de geração): cada sinal sozinho mente
+	-- às vezes. Falha do PreloadAsync ganha graça de 1.5s p/
+	-- IsLoaded confirmar antes de desistir da fonte. Placeholder
+	-- genérico do Roblox que "carrega" não dá p/ distinguir de
+	-- capa real pela API: aceita, nome/chips dão o contexto.
+	local coverState = "idle" -- idle | loading | loaded | failed
+	local coverIconId = 0
+	local coverTried = {}
+	local coverAttempt = 0
+	local coverFailedAt = -math.huge
+	local function coverCandidates()
+		local list = {}
+		local function add(uri)
+			if uri and not coverTried[uri] then
+				table.insert(list, uri)
+			end
+		end
+		if gameId > 0 then
+			add(string.format(
+				"rbxthumb://type=GameThumbnail&id=%.0f&w=768&h=432",
+				gameId))
+		end
+		if placeId > 0 and placeId ~= gameId then
+			add(string.format(
+				"rbxthumb://type=GameThumbnail&id=%.0f&w=768&h=432",
+				placeId))
+		end
+		if coverIconId > 0 then
+			add(string.format("rbxassetid://%.0f", coverIconId))
+		end
+		if gameId > 0 then
+			add(string.format(
+				"rbxthumb://type=GameIcon&id=%.0f&w=150&h=150", gameId))
+		end
+		return list
+	end
+	local tryCoverCandidate
+	tryCoverCandidate = function(candidates, index)
+		local uri = candidates[index]
+		if not uri then
+			-- Fonte nova pode ter chegado durante a cadeia (ícone
+			-- via GetProductInfoAsync): tenta o que falta antes
+			-- de declarar falha total.
+			local fresh = coverCandidates()
+			if #fresh > 0 then
+				tryCoverCandidate(fresh, 1)
+				return
+			end
+			coverState = "failed"
+			coverFailedAt = os.clock()
+			coverStatus.Text = "Sem capa disponível"
+			return
+		end
+		coverTried[uri] = true
+		coverAttempt = coverAttempt + 1
+		local attempt = coverAttempt
+		bannerImage.Image = uri
+		bannerImage.ImageTransparency = 1
+		local settled = false
+		local loadedConn = nil
+		local function finish(ok)
+			if settled or attempt ~= coverAttempt or not alive() then
+				return
+			end
+			settled = true
+			if loadedConn then
+				-- Conexão direta (fora da lista global): desconecta
+				-- aqui, não vaza a cada tentativa/ativação.
+				pcall(function()
+					loadedConn:Disconnect()
+				end)
+				loadedConn = nil
+			end
+			if ok then
+				coverState = "loaded"
+				coverPlaceholder.Visible = false
+				tween(bannerImage, 0.35, { ImageTransparency = 0 })
+			else
+				tryCoverCandidate(candidates, index + 1)
+			end
+		end
+		pcall(function()
+			loadedConn = bannerImage:GetPropertyChangedSignal("IsLoaded")
+				:Connect(function()
+					if bannerImage.IsLoaded then
+						finish(true)
+					end
+				end)
+		end)
+		if bannerImage.IsLoaded then
+			finish(true)
+			return
+		end
+		if ContentProvider then
+			task.spawn(function()
+				pcall(function()
+					ContentProvider:PreloadAsync({ bannerImage },
+						function(_, status)
+							if status
+								== Enum.AssetFetchStatus.Success then
+								finish(true)
+							else
+								task.delay(1.5, function()
+										finish(bannerImage.IsLoaded == true)
+									end)
+							end
+						end)
+				end)
+			end)
+		end
+		task.delay(7, function()
+			finish(bannerImage.IsLoaded == true)
+		end)
+	end
+	local function ensureCover()
+		if coverState == "loading" or coverState == "loaded" then
+			return
+		end
+		if coverState == "failed"
+			and os.clock() - coverFailedAt >= 30 then
+			-- Retry de verdade após o throttle: fontes mortas
+			-- podem ter sido falha transitória de rede.
+			coverTried = {}
+		end
+		local candidates = coverCandidates()
+		if #candidates == 0 then
+			if coverState ~= "failed" then
+				coverState = "failed"
+				coverFailedAt = os.clock()
+			end
+			coverStatus.Text = (placeId <= 0 and gameId <= 0)
+				and "Sem capa (mapa local)"
+				or "Sem capa disponível"
+			return
+		end
+		-- Falha total recente só bloqueia repetir as mesmas
+		-- fontes; fonte nova (ícone) tenta na hora.
+		coverState = "loading"
+		coverStatus.Text = "Carregando capa…"
+		tryCoverCandidate(candidates, 1)
 	end
 
 	-- Nome do mapa assíncrono, uma vez (retry ao reabrir a aba se
 	-- falhar): GetProductInfoAsync é o atual; GetProductInfo é o
 	-- nome antigo (deprecated) de alguns ambientes.
 	local mapState = "idle" -- idle | loading | loaded | failed
+	local mapAttempt = 0
+	local mapFailedAt = -math.huge
 	local function ensureMapName()
 		if mapState == "loading" or mapState == "loaded" then
 			return
 		end
-		if not MarketplaceService or placeId <= 0 then
+		if mapState == "failed"
+			and os.clock() - mapFailedAt < 30 then
+			return
+		end
+		if placeId <= 0 then
 			mapState = "failed"
+			mapFailedAt = os.clock()
+			mapName.Text = "Mapa local (Studio)"
+			return
+		end
+		if not MarketplaceService then
+			mapState = "failed"
+			mapFailedAt = os.clock()
 			mapName.Text = "Mapa desconhecido"
 			return
 		end
 		mapState = "loading"
+		mapAttempt = mapAttempt + 1
+		local attempt = mapAttempt
 		mapName.Text = "Carregando mapa…"
+		-- Timeout: GetProductInfoAsync pendurado não trava o
+		-- estado em "loading" p/ sempre; resultado tardio de
+		-- sucesso ainda aplica (token invalida o resto).
+		task.delay(10, function()
+			if attempt == mapAttempt and mapState == "loading"
+				and alive() then
+				mapState = "failed"
+				mapFailedAt = os.clock()
+				mapName.Text = "Mapa desconhecido"
+			end
+		end)
 		task.spawn(function()
 			local ok, info = pcall(function()
 				if type(MarketplaceService.GetProductInfoAsync) == "function" then
@@ -3281,12 +3901,21 @@ local function buildDashboard(homeTab)
 			if not alive() then
 				return
 			end
-			if ok and type(info) == "table" and type(info.Name) == "string"
-				and info.Name ~= "" then
+			if ok and type(info) == "table" then
+				local iconId = tonumber(info.IconImageAssetId)
+				if iconId and iconId > 0 then
+					coverIconId = iconId
+				end
+				ensureCover()
+			end
+			if ok and type(info) == "table"
+				and type(info.Name) == "string" and info.Name ~= "" then
 				mapState = "loaded"
+				mapAttempt = mapAttempt + 1
 				mapName.Text = info.Name
-			else
+			elseif attempt == mapAttempt and mapState == "loading" then
 				mapState = "failed"
+				mapFailedAt = os.clock()
 				mapName.Text = "Mapa desconhecido"
 			end
 		end)
@@ -3296,7 +3925,6 @@ local function buildDashboard(homeTab)
 	-- "Data Ping" (ms) é caminho interno não documentado, só como
 	-- fallback com a cadeia inteira em pcall/FindFirstChild.
 	local statsService = nil
-	local statsTried = false
 	local function pingMs()
 		local seconds = safe(function()
 			return player:GetNetworkPing()
@@ -3304,8 +3932,9 @@ local function buildDashboard(homeTab)
 		if type(seconds) == "number" and seconds > 0 and seconds < 10 then
 			return math.floor(seconds * 1000 + 0.5)
 		end
-		if not statsTried then
-			statsTried = true
+		if not statsService then
+			-- Sem latch: se falhar agora, tenta de novo no
+			-- próximo tick (só cacheia o sucesso).
 			statsService = safe(function()
 				return game:GetService("Stats")
 			end, nil)
@@ -3388,6 +4017,7 @@ local function buildDashboard(homeTab)
 			if on then
 				ensureAvatar()
 				ensureMapName()
+				ensureCover()
 			end
 			return
 		end
@@ -3396,6 +4026,7 @@ local function buildDashboard(homeTab)
 		if on then
 			dash.frames = 0
 			dash.frameTime = 0
+			dash.fps = nil -- não mistura FPS de antes da pausa
 			if RunService and not dash.fpsConnection then
 				local signal = safe(function()
 					return RunService.RenderStepped
@@ -3403,8 +4034,11 @@ local function buildDashboard(homeTab)
 					return RunService.Heartbeat
 				end, nil)
 				if signal then
+					-- Conexão direta, fora da lista global: pausar
+					-- desconecta aqui; registrar via connect()
+					-- vazava referência morta a cada ativação.
 					pcall(function()
-						dash.fpsConnection = connect(signal, function(dt)
+						dash.fpsConnection = signal:Connect(function(dt)
 							if type(dt) == "number" and dt > 0 and dt <= 1 then
 								dash.frames = dash.frames + 1
 								dash.frameTime = dash.frameTime + dt
@@ -3415,6 +4049,7 @@ local function buildDashboard(homeTab)
 			end
 			ensureAvatar()
 			ensureMapName()
+			ensureCover()
 			updateValues()
 			local generation = dash.generation
 			task.delay(0.25, function()
@@ -3429,6 +4064,7 @@ local function buildDashboard(homeTab)
 			end
 			dash.frames = 0
 			dash.frameTime = 0
+			dash.fps = nil
 		end
 	end
 
@@ -3445,6 +4081,9 @@ end
 local contentOk, contentErr = pcall(function()
 	local homeTab = Bot:CreateTab("Início", "home")
 	buildDashboard(homeTab)
+	if homeTab.UpdateCanvas then
+		homeTab.UpdateCanvas()
+	end
 
 	local modulesTab = Bot:CreateTab("Módulos", "grid")
 	modulesTab:AddLabel("MÓDULOS — EM BREVE")
@@ -3553,7 +4192,7 @@ task.delay(1, function()
 	if updateFloatButton then
 		updateFloatButton()
 	else
-		floatButton.Visible = true
+		floatButton.Visible = not state.visible
 	end
 	local pos = state.logicalPosition or rootPos()
 	local vp = viewportSize()

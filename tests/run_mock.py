@@ -3,8 +3,11 @@
 
 Executa o script inteiro e testa geometria, rotação em cada estado,
 multi-touch/dono de input, re-execução, perfis de executor, slider,
-toasts e animações com tween adiado. NÃO substitui o teste no
-executor real: prova a lógica, não o render.
+toasts, animações com tween adiado, scroll touch (hit-test + gesto
+simulado sobre card/avatar/label/toggle/slider/aba/scrollbar),
+ícones novos e capa do mapa (fallbacks). O gesto simula a arbitragem
+assumida (card passivo não sinka, lista sinka, pan cancela clique):
+prova lógica/propriedades, NÃO prova o engine/executor real.
 """
 import pathlib
 import re
@@ -175,8 +178,57 @@ end
 
 local EVENT_NAMES = {
   MouseEnter = true, MouseLeave = true, MouseButton1Down = true,
-  MouseButton1Up = true, MouseButton1Click = true, InputBegan = true,
+  MouseButton1Up = true, MouseButton1Click = true, Activated = true,
+  InputBegan = true,
   InputChanged = true, InputEnded = true,
+}
+
+local function layoutChildOf(parent)
+  if not parent then return nil end
+  for _, c in ipairs(parent._children) do
+    if c._props.ClassName == "UIListLayout" then return c end
+  end
+  return nil
+end
+local function paddingOf(parent)
+  local top, bottom, left, right = 0, 0, 0, 0
+  for _, c in ipairs(parent._children) do
+    if c._props.ClassName == "UIPadding" then
+      local function off(v) return v and v.Offset or 0 end
+      top = off(c._props.PaddingTop); bottom = off(c._props.PaddingBottom)
+      left = off(c._props.PaddingLeft); right = off(c._props.PaddingRight)
+    end
+  end
+  return top, bottom, left, right
+end
+local function notifyLayout(parent)
+  local layout = layoutChildOf(parent)
+  if layout then
+    local sig = layout._signals["AbsoluteContentSize"]
+    if sig then sig:Fire() end
+  end
+end
+local function imageShouldLoad(image)
+  if not image or image == "" then return false end
+  for _, pat in ipairs(_G.__LOAD_ON_PRELOAD or {}) do
+    if image:find(pat, 1, true) then return false end
+  end
+  for _, pat in ipairs(_G.__FAIL_IMAGE_PATTERNS or {}) do
+    if image:find(pat, 1, true) then return false end
+  end
+  return true
+end
+
+local SCROLLING_PROPS = {
+  Name=true, Size=true, Position=true, AnchorPoint=true,
+  BackgroundColor3=true, BackgroundTransparency=true,
+  BorderSizePixel=true, ScrollBarThickness=true,
+  ScrollBarImageColor3=true, ScrollBarImageTransparency=true,
+  ScrollingDirection=true, ScrollingEnabled=true,
+  ElasticBehavior=true, VerticalScrollBarInset=true,
+  AutomaticCanvasSize=true, CanvasSize=true, CanvasPosition=true,
+  Active=true, ZIndex=true, Visible=true, ClipsDescendants=true,
+  Parent=true, LayoutOrder=true,
 }
 
 InstanceMT = {
@@ -189,29 +241,87 @@ InstanceMT = {
       local parent = rawget(self, "_parent")
       if not size then return Vector2.new(0, 0) end
       local parentAbs = parent and parent.AbsoluteSize or Vector2.new(0, 0)
-      return Vector2.new(
-        parentAbs.X * size.X.Scale + size.X.Offset,
-        parentAbs.Y * size.Y.Scale + size.Y.Offset)
+      local w = parentAbs.X * size.X.Scale + size.X.Offset
+      local h = parentAbs.Y * size.Y.Scale + size.Y.Offset
+      -- filho de UIListLayout com largura em escala: desconta padding
+      if parent and layoutChildOf(parent) and size.X.Scale > 0 then
+        local _, _, padL, padR = paddingOf(parent)
+        w = w - (padL + padR) * size.X.Scale
+        if parent._props.ClassName == "ScrollingFrame" then
+          w = w - (parent._props.ScrollBarThickness or 0) * size.X.Scale
+        end
+      end
+      return Vector2.new(w, h)
     end
     if key == "AbsolutePosition" then
       local abs = rawget(self, "_absPos")
       if abs then return abs end
-      local pos = self._props.Position
-      if pos then return Vector2.new(pos.X.Offset, pos.Y.Offset) end
-      return Vector2.new(0, 0)
-    end
-    if key == "AbsoluteContentSize" then
       local parent = rawget(self, "_parent")
-      local count = 0
-      if parent then
+      local pos = self._props.Position
+      if not parent then
+        if pos then return Vector2.new(pos.X.Offset, pos.Y.Offset) end
+        return Vector2.new(0, 0)
+      end
+      local parentPos = parent.AbsolutePosition
+      local parentSize = parent.AbsoluteSize
+      local layout = layoutChildOf(parent)
+      local cn = self._props.ClassName
+      if layout and cn ~= "UIListLayout" and cn ~= "UIPadding"
+        and cn ~= "UICorner" and cn ~= "UIStroke" then
+        local padT, _, padL = paddingOf(parent)
+        local gap = layout._props.Padding and layout._props.Padding.Offset or 0
+        local cumY, found = 0, false
         for _, c in ipairs(parent._children) do
-          local cn = c._props.ClassName
-          if cn ~= "UIListLayout" and cn ~= "UIPadding" then
-            count = count + 1
+          if c == self then found = true break end
+          local ccn = c._props.ClassName
+          if ccn ~= "UIListLayout" and ccn ~= "UIPadding"
+            and ccn ~= "UICorner" and ccn ~= "UIStroke" then
+            local cs = c._props.Size
+            local ch = cs and (parentSize.Y * cs.Y.Scale + cs.Y.Offset) or 0
+            cumY = cumY + ch + gap
           end
         end
+        local canvasY = 0
+        if parent._props.ClassName == "ScrollingFrame"
+          and parent._props.CanvasPosition then
+          canvasY = parent._props.CanvasPosition.Y
+        end
+        local xOff = pos and pos.X.Offset or 0
+        return Vector2.new(parentPos.X + padL + xOff,
+          parentPos.Y + padT + cumY - canvasY)
       end
-      return Vector2.new(0, count * 44)
+      if not pos then return parentPos end
+      local anchor = self._props.AnchorPoint or Vector2.new(0, 0)
+      local own = self.AbsoluteSize
+      return Vector2.new(
+        parentPos.X + parentSize.X * pos.X.Scale + pos.X.Offset
+          - anchor.X * own.X,
+        parentPos.Y + parentSize.Y * pos.Y.Scale + pos.Y.Offset
+          - anchor.Y * own.Y)
+    end
+    if key == "AbsoluteContentSize" then
+      -- UIListLayout: soma alturas dos filhos + gaps (sem UIPadding;
+      -- o canvas manual do BotUI soma o respiro de 24 por cima)
+      local parent = rawget(self, "_parent")
+      if not parent then return Vector2.new(0, 0) end
+      local parentSize = parent.AbsoluteSize
+      local gap = self._props.Padding and self._props.Padding.Offset or 0
+      local total, count = 0, 0
+      for _, c in ipairs(parent._children) do
+        local cn = c._props.ClassName
+        if cn ~= "UIListLayout" and cn ~= "UIPadding"
+          and cn ~= "UICorner" and cn ~= "UIStroke"
+          and cn ~= "UIGradient" and cn ~= "UIScale"
+          and cn ~= "UITextSizeConstraint" then
+          local cs = c._props.Size
+          local ch = cs and (parentSize.Y * cs.Y.Scale + cs.Y.Offset) or 0
+          total = total + ch
+          count = count + 1
+        end
+      end
+      if count > 1 then total = total + gap * (count - 1) end
+      local _, _, padL, padR = paddingOf(parent)
+      return Vector2.new(math.max(parentSize.X - padL - padR, 0), total)
     end
     if key == "Parent" then return rawget(self, "_parent") end
     local v = self._props[key]
@@ -227,6 +337,10 @@ InstanceMT = {
       and self._props.ClassName == "ScreenGui" then
       error("propriedade rejeitada pelo perfil: " .. key)
     end
+    if self._props.ClassName == "ScrollingFrame"
+      and not SCROLLING_PROPS[key] then
+      error("propriedade desconhecida de ScrollingFrame: " .. key)
+    end
     if key == "Parent" then
       local old = rawget(self, "_parent")
       if old then
@@ -236,21 +350,57 @@ InstanceMT = {
       end
       rawset(self, "_parent", value)
       self._props.Parent = value
-      if value then table.insert(value._children, self) end
+      if value then
+        table.insert(value._children, self)
+        notifyLayout(value)
+      end
       return
     end
     self._props[key] = value
+    if key == "Image" then
+      _G.__imageSets = _G.__imageSets or {}
+      table.insert(_G.__imageSets,
+        { name = self._props.Name or "?", image = value })
+      local loaded = imageShouldLoad(value)
+      if self._props.IsLoaded ~= loaded then
+        self._props.IsLoaded = loaded
+        local sig = self._signals["IsLoaded"]
+        if sig then sig:Fire() end
+      end
+    end
     if key == "Size" or key == "Position" then
       local sig = self._signals["AbsoluteSize"]
       if sig then sig:Fire() end
+      if key == "Size" then notifyLayout(rawget(self, "_parent")) end
     end
   end,
 }
 
 Instance = {}
+local instanceSeq = 0
 function Instance.new(className)
-  local obj = { _props = { ClassName = className, Visible = true },
-    _children = {}, _signals = {} }
+  instanceSeq = instanceSeq + 1
+  local props = { ClassName = className, Visible = true,
+    AnchorPoint = Vector2.new(0, 0), LayoutOrder = 0, ZIndex = 1,
+    -- defaults reais: GuiButton sinka, Frame/label não
+    Active = (className == "TextButton" or className == "ImageButton"),
+    ClipsDescendants = (className == "ScrollingFrame"),
+  }
+  if className == "ScrollingFrame" then
+    props.ScrollingEnabled = true
+    props.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
+    props.AutomaticCanvasSize = Enum.AutomaticSize.None
+    props.VerticalScrollBarInset = Enum.ScrollBarInset.None
+    props.ScrollBarThickness = 12
+    props.CanvasPosition = Vector2.new(0, 0)
+    props.CanvasSize = UDim2.new(0, 0, 0, 0)
+  end
+  if className == "ImageLabel" or className == "ImageButton" then
+    props.IsLoaded = false
+    props.Image = ""
+  end
+  local obj = { _props = props, _children = {}, _signals = {},
+    _seq = instanceSeq }
   if className == "ScreenGui" and _G.__VP_W then
     obj._absSize = Vector2.new(_G.__VP_W, _G.__VP_H)
   end
@@ -293,10 +443,39 @@ services.MarketplaceService = {}
 function services.MarketplaceService:GetProductInfoAsync(placeId)
   _G.__marketCalls = (_G.__marketCalls or 0) + 1
   if _G.__FAIL_MARKET then error("produto não encontrado") end
-  return { Name = _G.__MAP_NAME or "Mapa de Teste", Id = placeId }
+  return { Name = _G.__MAP_NAME or "Mapa de Teste", Id = placeId,
+    IconImageAssetId = _G.__ICON_ASSET_ID or 0 }
 end
 function services.MarketplaceService:GetProductInfo(placeId)
   return self:GetProductInfoAsync(placeId)
+end
+services.ContentProvider = {}
+function services.ContentProvider:PreloadAsync(objects, callback)
+  _G.__preloadUris = _G.__preloadUris or {}
+  for _, obj in ipairs(objects) do
+    table.insert(_G.__preloadUris, obj.Image)
+    local status = Enum.AssetFetchStatus.Failure
+    local loadOnPreload = false
+    for _, pat in ipairs(_G.__LOAD_ON_PRELOAD or {}) do
+      if obj.Image and obj.Image:find(pat, 1, true) then
+        loadOnPreload = true
+      end
+    end
+    if loadOnPreload then
+      obj._props.IsLoaded = true
+      local sig = obj._signals["IsLoaded"]
+      if sig then sig:Fire() end
+      status = Enum.AssetFetchStatus.Success
+    elseif obj.IsLoaded then
+      status = Enum.AssetFetchStatus.Success
+    end
+    for _, pat in ipairs(_G.__PRELOAD_FAIL_PATTERNS or {}) do
+      if obj.Image and obj.Image:find(pat, 1, true) then
+        status = Enum.AssetFetchStatus.Failure
+      end
+    end
+    if callback then callback(obj.Image, status) end
+  end
 end
 services.TweenService = {}
 function services.TweenService:Create(obj, _, props)
@@ -358,7 +537,8 @@ function sinkCount()
   for _ in pairs(sinkBinds) do n = n + 1 end
   return n
 end
-game = { PlaceId = 123456, JobId = "abcdef12-3456-7890-abcd-ef1234567890" }
+game = { PlaceId = 123456, GameId = 654321,
+  JobId = "abcdef12-3456-7890-abcd-ef1234567890" }
 function game:GetService(name) return services[name] end
 _G.__services = services
 _G.__playerGui = playerGui
@@ -398,6 +578,149 @@ function touch(x, y)
   return { UserInputType = Enum.UserInputType.Touch,
     Position = Vector2.new(x, y) }
 end
+-- tap curto de verdade: InputBegan + Activated na mesma posição
+function tapBtn(button)
+  local input = touch(10, 10)
+  button.InputBegan:Fire(input)
+  button.Activated:Fire(input)
+end
+function rectOf(obj)
+  local pos, size = obj.AbsolutePosition, obj.AbsoluteSize
+  return pos.X, pos.Y, size.X, size.Y
+end
+function centerOf(obj)
+  local x, y, w, h = rectOf(obj)
+  return x + w / 2, y + h / 2
+end
+local GUI_CLASSES = { Frame=true, TextLabel=true, ImageLabel=true,
+  TextButton=true, ImageButton=true, ScrollingFrame=true }
+function descendantsOf(rootObj, out, depth)
+  out = out or {}
+  depth = depth or 0
+  for _, c in ipairs(rootObj:GetChildren()) do
+    table.insert(out, { obj = c, depth = depth + 1 })
+    descendantsOf(c, out, depth + 1)
+  end
+  return out
+end
+function visibleChain(obj)
+  local cur = obj
+  while cur do
+    if cur.Visible == false then return false end
+    cur = cur.Parent
+  end
+  return true
+end
+function hitTest(gui, x, y)
+  local stack = {}
+  for _, entry in ipairs(descendantsOf(gui)) do
+    local obj = entry.obj
+    if GUI_CLASSES[obj.ClassName] and visibleChain(obj) then
+      local rx, ry, rw, rh = rectOf(obj)
+      if rw > 0 and rh > 0 and x >= rx and x < rx + rw
+        and y >= ry and y < ry + rh then
+        local clipped = false
+        local anc = obj.Parent
+        while anc and anc ~= gui do
+          if anc.ClipsDescendants then
+            local ax, ay, aw, ah = rectOf(anc)
+            if x < ax or x >= ax + aw or y < ay or y >= ay + ah then
+              clipped = true break
+            end
+          end
+          anc = anc.Parent
+        end
+        if not clipped then
+          table.insert(stack, { obj = obj, depth = entry.depth })
+        end
+      end
+    end
+  end
+  table.sort(stack, function(a, b)
+    local za, zb = a.obj.ZIndex or 1, b.obj.ZIndex or 1
+    if za ~= zb then return za > zb end
+    if a.depth ~= b.depth then return a.depth > b.depth end
+    return (a.obj._seq or 0) > (b.obj._seq or 0)
+  end)
+  return stack
+end
+function ancestorList(obj)
+  local cur = obj.Parent
+  while cur do
+    if cur.ClassName == "ScrollingFrame" then return cur end
+    cur = cur.Parent
+  end
+  return nil
+end
+function panList(list, dy)
+  local maxY = math.max(0,
+    list.CanvasSize.Y.Offset - list.AbsoluteSize.Y)
+  local target = math.clamp(list.CanvasPosition.Y - dy, 0, maxY)
+  list.CanvasPosition = Vector2.new(0, target)
+  return target
+end
+-- Gesto touch simulado com a arbitragem assumida: passivo não sinka,
+-- lista sinka e rola; botão com arrasto rola a lista ancestral sem
+-- Activated; tap curto dispara Activated uma vez; slider usa os
+-- handlers reais do código (trava de direção).
+function touchGesture(gui, x, y, dx, dy)
+  local stack = hitTest(gui, x, y)
+  local sinker = nil
+  for _, entry in ipairs(stack) do
+    if entry.obj.Active then sinker = entry.obj break end
+  end
+  local result = { sinker = sinker, panned = false, activated = false }
+  if not sinker then return result end
+  if sinker.ClassName == "TextButton"
+    or sinker.ClassName == "ImageButton" then
+    local input = touch(x, y)
+    sinker.InputBegan:Fire(input)
+    for step = 1, 5 do
+      input.Position = Vector2.new(x + dx * step / 5, y + dy * step / 5)
+      __services.UserInputService.InputChanged:Fire(input)
+    end
+    __services.UserInputService.InputEnded:Fire(input)
+    if sinker.Name == "SliderHit" then
+      result.sliderHandled = true
+      return result
+    end
+    if math.sqrt(dx * dx + dy * dy) <= 16 then
+      sinker.Activated:Fire(touch(x + dx, y + dy))
+      result.activated = true
+    else
+      local list = ancestorList(sinker)
+      if list then
+        panList(list, dy)
+        result.panned = true
+        result.pannedList = list
+      end
+    end
+  elseif sinker.ClassName == "ScrollingFrame" then
+    panList(sinker, dy)
+    result.panned = true
+    result.pannedList = sinker
+  end
+  return result
+end
+function iconColors(holder)
+  local colors = {}
+  for _, part in ipairs(holder:GetChildren()) do
+    local strokeChild = nil
+    for _, c in ipairs(part:GetChildren()) do
+      if c.ClassName == "UIStroke" then strokeChild = c end
+    end
+    if strokeChild and part.BackgroundTransparency == 1 then
+      table.insert(colors, strokeChild.Color)
+    else
+      table.insert(colors, part.BackgroundColor3)
+    end
+    assert(part.Active == false, "peça de ícone Active=true")
+  end
+  return colors
+end
+function sameColor(a, b)
+  return a and b and a[1] == b[1] and a[2] == b[2] and a[3] == b[3]
+end
 function touchMove(owner, x, y)
   owner.Position = Vector2.new(x, y)
   __services.UserInputService.InputChanged:Fire(owner)
@@ -431,12 +754,12 @@ assert(gui.IgnoreGuiInset == false, "IgnoreGuiInset deveria ser false")
 assert(gui.ScreenInsets == Enum.ScreenInsets.CoreUISafeInsets,
   "ScreenInsets deveria ser CoreUISafeInsets")
 assert(root.Visible == true, "janela deveria nascer visível")
-assert(floatBtn.Visible == true, "botão flutuante deveria estar visível")
+assert(floatBtn.Visible == false, "flutuante deveria sumir com janela visível (scroll)")
 
 local beforeX, beforeY = posOf(root)
 local beforeW, beforeH = sizeOf(root)
 
-maximizeBtn.MouseButton1Click:Fire()
+tapBtn(maximizeBtn)
 local x, y = posOf(root)
 local w, h = sizeOf(root)
 assert(y >= 12, "maximizado: topo colado y=" .. y)
@@ -468,18 +791,18 @@ assert(ry >= 12 and rx >= 12 and rx + rw <= vpH - 11 and ry + rh <= vpW - 11,
   "após girar, maximizado colou nas bordas")
 gui:SetAbsoluteSizeForTest(Vector2.new(vpW, vpH))
 
-maximizeBtn.MouseButton1Click:Fire()
+tapBtn(maximizeBtn)
 local ax, ay = posOf(root)
 local aw, ah = sizeOf(root)
 assert(ax == beforeX and ay == beforeY,
   string.format("restaurar moveu: %.0f,%.0f -> %.0f,%.0f", beforeX, beforeY, ax, ay))
 assert(aw == beforeW and ah == beforeH, "restaurar mudou o tamanho")
-assert(floatBtn.Visible == true, "flutuante deveria voltar ao restaurar")
+assert(floatBtn.Visible == false, "flutuante deveria seguir escondido ao restaurar")
 
-minimizeBtn.MouseButton1Click:Fire()
+tapBtn(minimizeBtn)
 local mx, my = posOf(root)
 assert(mx == ax and my == ay, "minimizar moveu a janela")
-minimizeBtn.MouseButton1Click:Fire()
+tapBtn(minimizeBtn)
 local nx, ny = posOf(root)
 assert(nx == ax and ny == ay, "voltar do minimizado moveu a janela")
 
@@ -527,19 +850,19 @@ assertInside(700, 1000, "normal girado")
 gui:SetAbsoluteSizeForTest(Vector2.new(1280, 684))
 
 -- minimizado girando: posição não pula pra cima, altura de título
-minimizeBtn.MouseButton1Click:Fire()
+tapBtn(minimizeBtn)
 local _, minY = posOf(root)
 gui:SetAbsoluteSizeForTest(Vector2.new(684, 1280))
 local _, minY2 = posOf(root)
 assert(minY2 == minY, "girar minimizado moveu a janela")
 local _, minH = sizeOf(root)
 assert(minH == 43, "minimizado deveria ter altura de título: " .. minH)
-minimizeBtn.MouseButton1Click:Fire()
+tapBtn(minimizeBtn)
 gui:SetAbsoluteSizeForTest(Vector2.new(1280, 684))
 
 -- minimizado + maximizado girando (achado 1)
-maximizeBtn.MouseButton1Click:Fire()
-minimizeBtn.MouseButton1Click:Fire()
+tapBtn(maximizeBtn)
+tapBtn(minimizeBtn)
 gui:SetAbsoluteSizeForTest(Vector2.new(684, 1280))
 assertInside(684, 1280, "min+max girado")
 local mmW, mmH = sizeOf(root)
@@ -547,11 +870,11 @@ assert(mmH == 43, "min+max girado: altura deveria ser título, veio " .. mmH)
 assert(mmW == 684 - 24, "min+max girado: largura deveria acompanhar, veio " .. mmW)
 assert(body.Visible == false, "min+max: body deveria estar escondido")
 -- voltar do minimizado já na tela girada: altura maximizada nova
-minimizeBtn.MouseButton1Click:Fire()
+tapBtn(minimizeBtn)
 local _, fullH = sizeOf(root)
 assert(fullH == 800, "voltar do min+max girado: altura " .. fullH)
 assertInside(684, 1280, "max girado após voltar")
-maximizeBtn.MouseButton1Click:Fire()
+tapBtn(maximizeBtn)
 gui:SetAbsoluteSizeForTest(Vector2.new(1280, 684))
 
 -- escondido girando (achado 3): mostrar já dentro da tela nova
@@ -564,7 +887,7 @@ assertInside(480, 800, "escondido girado ao mostrar")
 
 -- escondido maximizado girando
 gui:SetAbsoluteSizeForTest(Vector2.new(1280, 684))
-maximizeBtn.MouseButton1Click:Fire()
+tapBtn(maximizeBtn)
 Bot:Toggle()
 gui:SetAbsoluteSizeForTest(Vector2.new(684, 1280))
 Bot:Toggle()
@@ -585,7 +908,7 @@ assert(w <= VP_W - 16 + 0.01, "janela estourou a margem: " .. w)
 assert(h <= VP_H - 16 + 0.01, "janela estourou a altura: " .. h)
 assert(x >= 0 and y >= 0 and x + w <= VP_W and y + h <= VP_H,
   "janela fora da tela pequena")
-find(gui, "Maximize").MouseButton1Click:Fire()
+tapBtn(find(gui, "Maximize"))
 x, y = posOf(root)
 w, h = sizeOf(root)
 assert(x >= 12 and y >= 12 and x + w <= VP_W - 12 + 0.01
@@ -714,16 +1037,20 @@ local longLabel = labels[#labels]
 assert(longLabel.TextWrapped == true, "label deveria quebrar linha")
 assert(longLabel.Parent.Size.Y.Offset > 40, "card longo não cresceu")
 
--- dono do slider: segundo dedo não move nem encerra
+-- trava de direção + dono: began não captura; horizontal captura
 local hits = findAll(gui, "SliderHit")
 local tracks = findAll(gui, "SliderTrack")
-local hit, track = hits[3], tracks[3] -- home, settings, decimal
+local hit, track = hits[3], tracks[3] -- módulos, settings, decimal
 track:SetAbsoluteSizeForTest(Vector2.new(200, 6))
 track:SetAbsolutePositionForTest(Vector2.new(100, 0))
 slider.Set(0)
 local f1, f2 = touch(150, 0), touch(280, 0)
 hit.InputBegan:Fire(f1)
-assert(approx(slider.Get(), 0.3, 0.001), "toque inicial do slider: " .. slider.Get())
+assert(slider.Get() == 0, "InputBegan do slider não deveria capturar")
+assert(sinkCount() == 0, "sink não deveria ligar antes da direção")
+touchMove(f1, 160, 0) -- dx=10 > 8: captura e aplica (160 -> 0.3)
+assert(approx(slider.Get(), 0.3, 0.001), "captura horizontal: " .. slider.Get())
+assert(sinkCount() == 1, "sink deveria ligar na captura")
 hit.InputBegan:Fire(f2)
 touchMove(f2, 100, 0)
 assert(approx(slider.Get(), 0.3, 0.001), "segundo dedo moveu o slider")
@@ -733,6 +1060,13 @@ touchMove(f1, 300, 0)
 assert(approx(slider.Get(), 1, 0.001), "dono não moveu o slider até o fim")
 touchEnd(f1)
 assert(sinkCount() == 0, "sink vazou após slider")
+-- tap aplica no release
+local tap = touch(180, 0)
+hit.InputBegan:Fire(tap)
+assert(approx(slider.Get(), 1, 0.001), "tap aplicou antes do release")
+touchEnd(tap)
+assert(approx(slider.Get(), 0.4, 0.001), "tap no release: " .. slider.Get())
+assert(sinkCount() == 0, "sink vazou após tap do slider")
 print("SLIDER OK")
 """
 
@@ -843,7 +1177,7 @@ local body = find(gui, "Body")
 local savedW, savedH = sizeOf(root)
 
 -- sair do maximizado arrastando ancora no ponto agarrado (achado 7)
-maximizeBtn.MouseButton1Click:Fire()
+tapBtn(maximizeBtn)
 local mx, my = posOf(root)
 local mw = sizeOf(root)
 local grabX = mx + mw * 0.75
@@ -860,8 +1194,8 @@ touchEnd(finger)
 assert(sinkCount() == 0, "sink vazou")
 
 -- minimizado+maximizado arrastando mantém altura de título (achado 4)
-maximizeBtn.MouseButton1Click:Fire()
-minimizeBtn.MouseButton1Click:Fire()
+tapBtn(maximizeBtn)
+tapBtn(minimizeBtn)
 sleepReal(0.4) -- fora da janela de toque duplo do arrasto anterior
 local mmx, mmy = posOf(root)
 local f2 = touch(mmx + 100, mmy + 20)
@@ -871,7 +1205,7 @@ local w2, h2 = sizeOf(root)
 assert(h2 == 43, "drag min+max restaurou altura sem body: " .. h2)
 assert(body.Visible == false, "drag min+max mostrou o body")
 touchEnd(f2)
-minimizeBtn.MouseButton1Click:Fire()
+tapBtn(minimizeBtn)
 local _, h3 = sizeOf(root)
 assert(h3 == savedH, "voltar do minimizado após drag: altura " .. h3)
 assert(body.Visible == true, "body deveria voltar")
@@ -885,7 +1219,7 @@ local t2 = touch(tx + 50, ty + 20)
 dragArea.InputBegan:Fire(t2) touchEnd(t2)
 local dw = sizeOf(root)
 assert(dw > savedW, "toque duplo Touch não maximizou")
-maximizeBtn.MouseButton1Click:Fire()
+tapBtn(maximizeBtn)
 
 -- toque duplo no canto: cancela resize, terceiro toque não redispara (16)
 local handle = find(gui, "ResizeHandle")
@@ -912,10 +1246,10 @@ local Bot = loadBot()
 runDelays()
 local gui = guiOf()
 local root = rootOf(gui)
-find(gui, "Maximize").MouseButton1Click:Fire()
+tapBtn(find(gui, "Maximize"))
 -- tela encolhe maximizado; restaurar limita pelo espaço restante (6)
 gui:SetAbsoluteSizeForTest(Vector2.new(800, 600))
-find(gui, "Maximize").MouseButton1Click:Fire()
+tapBtn(find(gui, "Maximize"))
 local x, y = posOf(root)
 local w, h = sizeOf(root)
 assert(x + w <= 800 - 8 + 0.01,
@@ -936,7 +1270,7 @@ local root = rootOf(gui)
 local maximizeBtn = find(gui, "Maximize")
 
 -- girar durante a animação de maximizar: reaplica ao fim (achado 2)
-maximizeBtn.MouseButton1Click:Fire()
+tapBtn(maximizeBtn)
 gui:SetAbsoluteSizeForTest(Vector2.new(684, 1280))
 completeTweens()
 local x, y = posOf(root)
@@ -948,7 +1282,7 @@ gui:SetAbsoluteSizeForTest(Vector2.new(1280, 684))
 completeTweens()
 
 -- resize durante a animação de restaurar assume e o tween não vence (14)
-maximizeBtn.MouseButton1Click:Fire() -- começa a restaurar (tween pendente)
+tapBtn(maximizeBtn) -- começa a restaurar (tween pendente)
 local handle = find(gui, "ResizeHandle")
 local finger = touch(900, 500)
 handle.InputBegan:Fire(finger)
@@ -1028,13 +1362,23 @@ assert(find(gui, "MapName").Text == "Mapa de Teste")
 assert(find(gui, "PlaceIdValue").Text == "123456")
 assert(find(gui, "PlayersValue").Text == "7 / 12",
   "jogadores: " .. find(gui, "PlayersValue").Text)
-assert(find(gui, "JobIdValue").Text:find("abcdef12", 1, true),
-  "jobId curto: " .. find(gui, "JobIdValue").Text)
+assert(find(gui, "JobChipText").Text:find("abcdef12", 1, true),
+  "jobId curto no chip: " .. find(gui, "JobChipText").Text)
+assert(find(gui, "MapChipText").Text == "MAPA ATUAL", "chip do mapa")
+local cover = find(gui, "MapCover")
+assert(cover.Image == "rbxthumb://type=GameThumbnail&id=654321&w=768&h=432",
+  "capa deveria ser GameThumbnail do GameId: " .. tostring(cover.Image))
+assert(cover.ScaleType == Enum.ScaleType.Crop, "capa sem Crop")
+assert(cover.ImageTransparency == 0, "capa não fez fade-in")
+assert(find(gui, "CoverPlaceholder").Visible == false,
+  "placeholder deveria sumir com capa carregada")
+assert(find(gui, "MapName").Parent.Name == "MapBanner",
+  "nome do mapa deveria estar sobre a capa")
 assert(find(gui, "ExecutorValue").Text == "Delta 2.0",
   "executor: " .. find(gui, "ExecutorValue").Text)
 assert(find(gui, "PlatformValue").Text == "Toque (mobile)",
   "plataforma: " .. find(gui, "PlatformValue").Text)
-assert(find(gui, "BotVersionValue").Text == "v0.5.0")
+assert(find(gui, "BotVersionValue").Text == "v0.6.0")
 assert(find(gui, "SessionValue").Text:match("^%d%d:%d%d$"),
   "sessão: " .. find(gui, "SessionValue").Text)
 assert(find(gui, "PingValue").Text == "42 ms",
@@ -1049,28 +1393,36 @@ assert(find(gui, "FpsValue").Text == "60",
   "fps: " .. find(gui, "FpsValue").Text)
 
 -- trocar de aba pausa: desconecta e ping não atualiza
-find(gui, "MódulosTab").MouseButton1Click:Fire()
+tapBtn(find(gui, "MódulosTab"))
 assert(connectedCount(renderStepped) == 0,
   "RenderStepped deveria desconectar fora do Início")
 _G.__PING_SECONDS = 0.099
 runDelaySteps(3)
 assert(find(gui, "PingValue").Text == "42 ms",
   "ping atualizou fora da aba: " .. find(gui, "PingValue").Text)
-find(gui, "InícioTab").MouseButton1Click:Fire()
+tapBtn(find(gui, "InícioTab"))
 assert(connectedCount(renderStepped) == 1, "RenderStepped deveria religar")
 runDelays()
 assert(find(gui, "PingValue").Text == "99 ms",
   "ping ao voltar: " .. find(gui, "PingValue").Text)
 
 -- minimizar e esconder também pausam; voltar religa
-find(gui, "Minimize").MouseButton1Click:Fire()
+tapBtn(find(gui, "Minimize"))
 assert(connectedCount(renderStepped) == 0, "minimizado deveria pausar")
-find(gui, "Minimize").MouseButton1Click:Fire()
+tapBtn(find(gui, "Minimize"))
 assert(connectedCount(renderStepped) == 1, "voltar deveria religar")
 Bot:Toggle()
 assert(connectedCount(renderStepped) == 0, "escondido deveria pausar")
 Bot:Toggle()
 assert(connectedCount(renderStepped) == 1, "mostrar deveria religar")
+
+-- FPS velho não mistura ao voltar da pausa (A8)
+tapBtn(find(gui, "MódulosTab"))
+tapBtn(find(gui, "InícioTab"))
+for _ = 1, 30 do renderStepped:Fire(1 / 30) end
+runDelays()
+assert(find(gui, "FpsValue").Text == "30",
+  "fps misturou valor de antes da pausa: " .. find(gui, "FpsValue").Text)
 
 -- fechar desconecta de vez
 Bot:Close()
@@ -1094,6 +1446,440 @@ assert(find(gui, "ExecutorValue").Text == EXPECT_EXECUTOR,
   "executor fallback: " .. find(gui, "ExecutorValue").Text)
 assert(find(gui, "PlayersValue").Text == "7 / 12")
 print("DASHBOARD-FALLBACK OK")
+"""
+
+SCROLL = r"""
+local Bot = loadBot()
+runDelays()
+local gui = guiOf()
+local root = rootOf(gui)
+local lists = findAll(gui, "List")
+local homeList = lists[1]
+local sidebarList = find(gui, "SidebarList")
+
+-- propriedades da lista/sidebar (correção A do diagnóstico)
+for _, list in ipairs({ homeList, sidebarList }) do
+  assert(list.Active == true, "lista deveria sinkar o gesto")
+  assert(list.ScrollingEnabled == true, "ScrollingEnabled")
+  assert(list.ElasticBehavior == Enum.ElasticBehavior.Always,
+    "ElasticBehavior deveria ser Always")
+  assert(list.ScrollBarThickness == 6, "scrollbar 6px")
+  assert(list.ScrollBarImageTransparency == 0.35, "scrollbar 0.35")
+  assert(list.VerticalScrollBarInset == Enum.ScrollBarInset.Always,
+    "VerticalScrollBarInset Always")
+  assert(list.AutomaticCanvasSize == Enum.AutomaticSize.Y,
+    "AutomaticCanvasSize.Y como rede")
+end
+-- calha direita no celular: lista 338 (352-14), ancorada à esquerda
+assert(homeList.Size.X.Offset == 338,
+  "lista celular com calha: " .. homeList.Size.X.Offset)
+assert(homeList.AnchorPoint.X == 0, "lista celular ancorada à esquerda")
+
+-- auditoria estática: dentro das listas só GuiButton é Active
+for _, list in ipairs(findAll(gui, "List")) do
+  for _, entry in ipairs(descendantsOf(list)) do
+    local obj = entry.obj
+    if obj.Active then
+      assert(obj.ClassName == "TextButton"
+        or obj.ClassName == "ImageButton",
+        "Active não-botão dentro da lista: " .. obj.ClassName
+          .. " " .. tostring(obj.Name))
+    end
+    if obj.ClassName == "Frame" or obj.ClassName == "TextLabel"
+      or obj.ClassName == "ImageLabel" then
+      assert(obj.Active == false,
+        "passivo esperado: " .. obj.ClassName .. " " .. tostring(obj.Name))
+    end
+  end
+end
+for _, entry in ipairs(descendantsOf(sidebarList)) do
+  local obj = entry.obj
+  if obj.Active then
+    assert(obj.ClassName == "TextButton",
+      "Active não-botão na sidebar: " .. tostring(obj.Name))
+  end
+end
+
+-- overflow por aba no celular (820x360, lista visível 277)
+local visibleH = homeList.AbsoluteSize.Y
+assert(visibleH == 277, "altura visível da lista: " .. visibleH)
+assert(homeList.CanvasSize.Y.Offset > visibleH + 200,
+  "Início deveria rolar bastante: canvas " .. homeList.CanvasSize.Y.Offset)
+tapBtn(find(gui, "MódulosTab"))
+local modulesList = lists[2]
+assert(modulesList.CanvasSize.Y.Offset > visibleH,
+  "Módulos deveria rolar: canvas " .. modulesList.CanvasSize.Y.Offset)
+tapBtn(find(gui, "ConfiguraçõesTab"))
+local settingsList = lists[3]
+assert(settingsList.CanvasSize.Y.Offset <= visibleH,
+  "Configurações não tem overflow (bounce elástico responde)")
+tapBtn(find(gui, "InícioTab"))
+
+-- gesto sobre card/avatar/FPS rola (cards passivos, lista sinka)
+local function gestureOn(obj, dy, label)
+  homeList.CanvasPosition = Vector2.new(0, 0)
+  local cx, cy = centerOf(obj)
+  local result = touchGesture(gui, cx, cy, 0, dy)
+  assert(result.sinker == homeList,
+    label .. ": sinker deveria ser a lista, veio "
+      .. tostring(result.sinker and result.sinker.Name))
+  assert(homeList.CanvasPosition.Y > 0, label .. ": não rolou")
+  assert(sinkCount() == 0, label .. ": sink CAS vazou")
+end
+gestureOn(find(gui, "DisplayName"), -120, "card de perfil")
+gestureOn(find(gui, "AvatarImage"), -100, "avatar")
+gestureOn(find(gui, "FpsValue"), -100, "card FPS")
+gestureOn(find(gui, "MapChip"), -100, "capa do mapa (chip)")
+homeList.CanvasPosition = Vector2.new(0, 0)
+
+-- aba de teste com callbacks contados
+local buttonCalls, toggleCalls, sliderCalls = 0, 0, 0
+local tab = Bot:CreateTab("ScrollTeste", "grid")
+tab:AddLabel("TESTE DE SCROLL")
+local btn = tab:AddButton("Botão teste", function()
+  buttonCalls = buttonCalls + 1 end)
+local toggle = tab:AddToggle("Toggle teste", false, function()
+  toggleCalls = toggleCalls + 1 end)
+local slider = tab:AddSlider("Slider teste", 0, 100, 50, function()
+  sliderCalls = sliderCalls + 1 end)
+for i = 1, 8 do tab:AddLabel("Preenchimento " .. i) end
+tapBtn(find(gui, "ScrollTesteTab"))
+local testList = findAll(gui, "List")[4]
+assert(testList.CanvasSize.Y.Offset > testList.AbsoluteSize.Y,
+  "aba de teste deveria ter overflow")
+local tracks = findAll(gui, "ToggleTrack")
+local track = tracks[#tracks]
+local hits = findAll(gui, "SliderHit")
+local hit = hits[#hits]
+local cardLabels = findAll(gui, "CardLabel")
+local toggleLabel = cardLabels[#cardLabels - 1]
+
+-- gesto sobre label do toggle: rola, não alterna
+testList.CanvasPosition = Vector2.new(0, 0)
+local lx, ly = centerOf(toggleLabel)
+local r = touchGesture(gui, lx, ly, 0, -90)
+assert(r.sinker == testList, "label: sinker deveria ser a lista")
+assert(testList.CanvasPosition.Y > 0, "label: não rolou")
+assert(toggle.Get() == false and toggleCalls == 0, "label alternou toggle")
+
+-- gesto sobre o toggle: rola sem alternar; tap alterna uma vez
+testList.CanvasPosition = Vector2.new(0, 0)
+local tx, ty = centerOf(track)
+r = touchGesture(gui, tx, ty, 0, -90)
+assert(r.sinker == track and r.panned, "toggle: gesto deveria rolar")
+assert(testList.CanvasPosition.Y > 0, "toggle: lista não rolou")
+assert(toggle.Get() == false and toggleCalls == 0,
+  "arrastar sobre toggle alternou")
+testList.CanvasPosition = Vector2.new(0, 0)
+tx, ty = centerOf(track)
+r = touchGesture(gui, tx, ty, 0, 0)
+assert(r.activated and toggle.Get() == true and toggleCalls == 1,
+  "tap no toggle deveria alternar uma vez")
+-- guarda própria: Activated longe do began não dispara
+track.InputBegan:Fire(touch(0, 0))
+track.Activated:Fire(touch(100, 0))
+assert(toggle.Get() == true and toggleCalls == 1,
+  "guarda de deslocamento falhou")
+-- guarda de duração: press longo não é clique
+track.InputBegan:Fire(touch(0, 0))
+sleepReal(0.85)
+track.Activated:Fire(touch(0, 0))
+assert(toggle.Get() == true and toggleCalls == 1,
+  "guarda de duração falhou")
+tapBtn(track)
+assert(toggle.Get() == false and toggleCalls == 2, "tapBtn toggle")
+
+-- botão: arrastar rola sem chamar; tap chama uma vez
+testList.CanvasPosition = Vector2.new(0, 0)
+local bx, by = centerOf(btn)
+r = touchGesture(gui, bx, by, 0, -90)
+assert(buttonCalls == 0 and testList.CanvasPosition.Y > 0,
+  "arrastar sobre botão chamou callback ou não rolou")
+testList.CanvasPosition = Vector2.new(0, 0)
+bx, by = centerOf(btn)
+r = touchGesture(gui, bx, by, 0, 0)
+assert(r.activated and buttonCalls == 1, "tap no botão")
+
+-- slider: vertical rola sem mudar valor; horizontal ajusta sem rolar
+testList.CanvasPosition = Vector2.new(0, 0)
+local hx, hy, hw = rectOf(hit)
+r = touchGesture(gui, hx + hw / 2, hy + 14, 0, -90)
+assert(r.sliderHandled, "slider vertical deveria ser tratado")
+assert(slider.Get() == 50 and sliderCalls == 0,
+  "gesto vertical mudou o slider: " .. slider.Get())
+assert(testList.CanvasPosition.Y > 0,
+  "gesto vertical no slider não rolou a lista")
+assert(sinkCount() == 0, "sink vazou após slider vertical")
+local canvasBefore = testList.CanvasPosition.Y
+hx, hy, hw = rectOf(hit)
+r = touchGesture(gui, hx + hw / 2, hy + 14, 80, 0)
+assert(slider.Get() > 50, "gesto horizontal não ajustou: " .. slider.Get())
+assert(testList.CanvasPosition.Y == canvasBefore,
+  "gesto horizontal rolou a lista")
+assert(sinkCount() == 0, "sink vazou após slider horizontal")
+-- tap no slider aplica no release (25% da trilha)
+testList.CanvasPosition = Vector2.new(0, 0)
+hx, hy, hw = rectOf(hit)
+local sliderTrack = findAll(gui, "SliderTrack")
+sliderTrack = sliderTrack[#sliderTrack]
+local stx, _, stw = rectOf(sliderTrack)
+r = touchGesture(gui, stx + stw * 0.25, hy + 14, 0, 0)
+assert(approx(slider.Get(), 25, 2), "tap slider 25%: " .. slider.Get())
+
+-- altura de label pela largura real (A14)
+local longHolder = tab:AddLabel(string.rep("a", 100))
+assert(longHolder.Size.Y.Offset == 50,
+  "label longo em lista 338: altura " .. longHolder.Size.Y.Offset)
+tapBtn(find(gui, "Maximize"))
+local wideHolder = tab:AddLabel(string.rep("a", 100))
+assert(wideHolder.Size.Y.Offset == 35,
+  "label longo maximizado (lista 623): altura " .. wideHolder.Size.Y.Offset)
+tapBtn(find(gui, "Maximize"))
+
+-- sidebar com muitas abas: gesto sobre aba rola sem trocar
+for i = 1, 12 do Bot:CreateTab("Extra " .. i) end
+assert(sidebarList.CanvasSize.Y.Offset > sidebarList.AbsoluteSize.Y,
+  "sidebar deveria ter overflow")
+sidebarList.CanvasPosition = Vector2.new(0, 0)
+local homeTabBtn = find(gui, "InícioTab")
+local ax, ay = centerOf(homeTabBtn)
+r = touchGesture(gui, ax, ay, 0, -100)
+assert(r.panned and sidebarList.CanvasPosition.Y > 0,
+  "gesto sobre aba não rolou a sidebar")
+assert(find(gui, "ScrollTestePage").Visible == true,
+  "arrastar sobre aba trocou de aba")
+sidebarList.CanvasPosition = Vector2.new(0, 0)
+tapBtn(homeTabBtn)
+assert(find(gui, "InícioPage").Visible == true, "tap na aba não trocou")
+
+-- scrollbar na calha: gesto sobre a barra rola; borda resize é 12px
+homeList.CanvasPosition = Vector2.new(0, 0)
+local listX, listY, listW, listH = rectOf(homeList)
+r = touchGesture(gui, listX + listW - 3, listY + listH / 2, 0, -80)
+assert(r.sinker == homeList and homeList.CanvasPosition.Y > 0,
+  "gesto na scrollbar não rolou")
+local edgeRight = find(gui, "ResizeEdgeRight")
+local edgeBottom = find(gui, "ResizeEdgeBottom")
+assert(edgeRight.Size.X.Offset == 12, "borda direita deveria ser 12px")
+assert(edgeBottom.Size.Y.Offset == 12, "borda inferior deveria ser 12px")
+homeList.CanvasPosition = Vector2.new(0, 0)
+local rootX, rootY, rootW = rectOf(root)
+r = touchGesture(gui, rootX + rootW - 6, rootY + 150, 0, -60)
+assert(r.sinker == edgeRight, "borda direita deveria sinkar resize")
+assert(homeList.CanvasPosition.Y == 0, "resize rolou a lista")
+assert(sinkCount() == 0, "sink vazou após resize pela borda")
+
+-- flutuante só escondida; hover do card no PC continua
+local floatBtn = find(gui, "BotFloatButton")
+assert(floatBtn.Visible == false, "flutuante visível bloqueia a base")
+Bot:Toggle()
+assert(floatBtn.Visible == true, "flutuante deveria voltar escondido")
+tapBtn(floatBtn)
+assert(root.Visible == true and floatBtn.Visible == false,
+  "flutuante não reabriu/escondeu")
+local card = track.Parent
+card.MouseEnter:Fire()
+assert(card.BackgroundTransparency == 0.02, "hover do card (PC)")
+card.MouseLeave:Fire()
+assert(card.BackgroundTransparency == 0.12, "hover leave do card")
+
+-- re-tap na aba ativa: canvas recalcula, retry com throttle (A10)
+local marketBefore = _G.__marketCalls or 0
+homeList.CanvasSize = UDim2.fromOffset(0, 0)
+tapBtn(find(gui, "InícioTab"))
+assert(homeList.CanvasSize.Y.Offset > visibleH,
+  "re-tap não recalculou o canvas")
+assert((_G.__marketCalls or 0) == marketBefore,
+  "re-tap repetiu GetProductInfo sem necessidade")
+print("SCROLL OK")
+"""
+
+ICONS = r"""
+local Bot = loadBot()
+runDelays()
+local gui = guiOf()
+local dark = { 12, 12, 12 }
+local muted = { 165, 165, 165 }
+local text = { 245, 245, 245 }
+local function tabIcon(name) return find(find(gui, name .. "Tab"), "TabIcon") end
+local function assertIconColor(holder, expected, label)
+  local colors = iconColors(holder)
+  assert(#colors > 0, label .. ": ícone sem peças")
+  for _, c in ipairs(colors) do
+    assert(sameColor(c, expected), label .. ": cor errada")
+  end
+  return #colors
+end
+assert(#tabIcon("Início"):GetChildren() == 8, "casa: 8 segmentos")
+assert(#tabIcon("Módulos"):GetChildren() == 4, "grade: 4 células")
+assert(#tabIcon("Configurações"):GetChildren() == 10,
+  "engrenagem: anel+8 dentes+anel")
+assertIconColor(tabIcon("Início"), dark, "aba ativa preta sobre branco")
+assertIconColor(tabIcon("Módulos"), muted, "aba inativa cinza")
+-- hover da aba inativa clareia ícone+label; leave volta
+local modulesBtn = find(gui, "MódulosTab")
+modulesBtn.MouseEnter:Fire()
+assertIconColor(tabIcon("Módulos"), text, "hover da aba")
+modulesBtn.MouseLeave:Fire()
+assertIconColor(tabIcon("Módulos"), muted, "leave da aba")
+tapBtn(modulesBtn)
+assertIconColor(tabIcon("Módulos"), dark, "aba recém-ativa")
+assertIconColor(tabIcon("Início"), muted, "aba que saiu")
+tapBtn(find(gui, "InícioTab"))
+-- botões da janela (16px): minimizar 1, maximizar 1, fechar 2
+local function windowIcon(name) return find(find(gui, name), "Icon") end
+assert(#windowIcon("Minimize"):GetChildren() == 1, "minimizar")
+assert(#windowIcon("Maximize"):GetChildren() == 1, "maximizar")
+assert(#windowIcon("Close"):GetChildren() == 2, "fechar")
+assertIconColor(windowIcon("Maximize"), text, "janela normal")
+find(gui, "Maximize").MouseEnter:Fire()
+assertIconColor(windowIcon("Maximize"), dark, "janela hover preto")
+find(gui, "Maximize").MouseLeave:Fire()
+assertIconColor(windowIcon("Maximize"), text, "janela leave")
+tapBtn(find(gui, "Maximize"))
+assert(#windowIcon("Maximize"):GetChildren() == 2,
+  "restaurar: dois quadrados")
+tapBtn(find(gui, "Maximize"))
+-- dashboard (18px) e capa (30px)
+local statIcons = findAll(gui, "StatIcon")
+assert(#statIcons[1]:GetChildren() == 5, "pulse: 5 segmentos")
+assert(#statIcons[2]:GetChildren() == 4, "signal: 4 barras")
+assertIconColor(statIcons[1], muted, "stat icon")
+local cardIcons = findAll(gui, "CardIcon")
+assert(#cardIcons == 1 and #cardIcons[1]:GetChildren() == 14,
+  "cpu: corpo+núcleo+12 pinos")
+assert(#find(gui, "CoverIcon"):GetChildren() == 27,
+  "pin: arco 24 + 2 lados + ponto")
+-- aba genérica
+Bot:CreateTab("Genérica")
+assert(#tabIcon("Genérica"):GetChildren() == 2, "genérico: caixa+ponto")
+print("ICONS OK")
+"""
+
+COVER_CHECK = r"""
+local Bot = loadBot()
+for _ = 1, 12 do runDelays() end
+local gui = guiOf()
+local cover = find(gui, "MapCover")
+assert(cover.Image == EXPECT_IMAGE,
+  "capa esperada " .. EXPECT_IMAGE .. ", veio " .. tostring(cover.Image))
+assert(find(gui, "CoverPlaceholder").Visible == EXPECT_PLACEHOLDER,
+  "placeholder visibilidade errada")
+if EXPECT_STATUS then
+  assert(find(gui, "CoverStatus").Text == EXPECT_STATUS,
+    "status da capa: " .. find(gui, "CoverStatus").Text)
+end
+if EXPECT_MAP_NAME then
+  assert(find(gui, "MapName").Text == EXPECT_MAP_NAME,
+    "nome do mapa: " .. find(gui, "MapName").Text)
+end
+if EXPECT_NO_MARKET then
+  assert((_G.__marketCalls or 0) == 0, "Studio não deveria consultar produto")
+end
+if EXPECT_PRELOAD then
+  assert(_G.__preloadUris and #_G.__preloadUris >= 1
+    and _G.__preloadUris[1]:find(EXPECT_PRELOAD, 1, true),
+    "PreloadAsync não foi usado p/ a capa")
+end
+-- sequência de tentativas registrada
+if EXPECT_SEQUENCE then
+  local seq = {}
+  for _, entry in ipairs(_G.__imageSets or {}) do
+    if entry.name == "MapCover" and entry.image ~= "" then
+      table.insert(seq, entry.image)
+    end
+  end
+  assert(#seq == #EXPECT_SEQUENCE,
+    "tentativas da capa: " .. #seq .. " esperadas " .. #EXPECT_SEQUENCE)
+  for i, uri in ipairs(EXPECT_SEQUENCE) do
+    assert(seq[i] == uri, "tentativa " .. i .. ": " .. tostring(seq[i]))
+  end
+end
+print("COVER OK " .. EXPECT_IMAGE)
+"""
+
+COVER_LAYOUT = r"""
+local Bot = loadBot()
+runDelays()
+local gui = guiOf()
+local banner = find(gui, "MapBanner")
+local holder = banner.Parent.Parent
+-- PC normal: lista 398, card 368, banner 352x180, holder 246
+assert(banner.Size.X.Offset == 352 and banner.Size.Y.Offset == 180,
+  string.format("banner normal %dx%d", banner.Size.X.Offset,
+    banner.Size.Y.Offset))
+assert(holder.Size.Y.Offset == 246, "holder normal " .. holder.Size.Y.Offset)
+-- banner e filhos passivos (não bloqueiam scroll)
+assert(banner.Active == false, "banner Active")
+for _, entry in ipairs(descendantsOf(banner)) do
+  local obj = entry.obj
+  if obj.ClassName == "Frame" or obj.ClassName == "TextLabel"
+    or obj.ClassName == "ImageLabel" then
+    assert(obj.Active == false, "filho do banner Active: "
+      .. tostring(obj.Name))
+  end
+end
+-- linhas abaixo do banner
+local placeLabel
+for _, label in ipairs(findAll(gui, "RowLabel")) do
+  if label.Text == "PlaceId" then placeLabel = label end
+end
+assert(placeLabel.Position.Y.Offset == 196, "linha PlaceId y")
+-- maximizado: banner limitado a 560x180, holder 246
+tapBtn(find(gui, "Maximize"))
+assert(banner.Size.X.Offset == 560 and banner.Size.Y.Offset == 180,
+  string.format("banner maximizado %dx%d", banner.Size.X.Offset,
+    banner.Size.Y.Offset))
+assert(holder.Size.Y.Offset == 246, "holder maximizado")
+-- girar p/ retrato maximizado: banner encolhe 16:9
+gui:SetAbsoluteSizeForTest(Vector2.new(390, 700))
+assert(banner.Size.X.Offset == 167 and banner.Size.Y.Offset == 94,
+  string.format("banner retrato %dx%d", banner.Size.X.Offset,
+    banner.Size.Y.Offset))
+assert(holder.Size.Y.Offset == 160, "holder retrato " .. holder.Size.Y.Offset)
+assert(placeLabel.Position.Y.Offset == 110, "linha PlaceId retrato")
+print("COVER-LAYOUT OK")
+"""
+
+AUDIT = r"""
+local Bot = loadBot()
+runDelays()
+local gui = guiOf()
+assert(find(gui, "AvatarInitial").Text == "É",
+  "inicial UTF-8: " .. find(gui, "AvatarInitial").Text)
+-- rótulos curtos (A4)
+local labels = {}
+for _, label in ipairs(findAll(gui, "RowLabel")) do
+  labels[label.Text] = true
+end
+for _, expected in ipairs({ "PlaceId", "Jogadores", "Executor",
+  "Plataforma", "Bot", "Sessão" }) do
+  assert(labels[expected], "rótulo faltando: " .. expected)
+end
+assert(not labels["Jogadores no servidor"], "rótulo longo voltou")
+assert(not labels["Versão do Bot"], "rótulo longo voltou")
+-- retry com throttle: re-tap imediato não repete; após 30s repete
+assert(_G.__marketCalls == 1, "market calls inicial")
+assert(_G.__thumbCalls == 1, "thumb calls inicial")
+tapBtn(find(gui, "InícioTab"))
+assert(_G.__marketCalls == 1 and _G.__thumbCalls == 1,
+  "retry sem throttle virou spam")
+local base = os.clock()
+_G.__now = function() return base + 100 end
+tapBtn(find(gui, "InícioTab"))
+assert(_G.__marketCalls == 2, "mapa não tentou de novo após throttle")
+assert(_G.__thumbCalls == 2, "avatar não tentou de novo após throttle")
+-- agora os serviços voltam: próximo retry aplica nome e avatar
+_G.__FAIL_MARKET = false
+_G.__FAIL_THUMB = false
+_G.__THUMB_CONTENT = "thumb-retry"
+_G.__now = function() return base + 250 end
+tapBtn(find(gui, "InícioTab"))
+assert(find(gui, "MapName").Text == "Mapa de Teste",
+  "nome do mapa no retry: " .. find(gui, "MapName").Text)
+assert(find(gui, "AvatarImage").Image == "thumb-retry",
+  "avatar no retry: " .. tostring(find(gui, "AvatarImage").Image))
+print("AUDIT OK")
 """
 
 
@@ -1134,7 +1920,10 @@ if __name__ == "__main__":
         "IgnoreGuiInset=true voltou"
     assert "local topLeft = GuiService:GetGuiInset()" in executable, \
         "GetGuiInset deveria ler o primeiro retorno"
-    assert 'Version = "v0.5.0"' in SOURCE, "versão não atualizada"
+    assert 'Version = "v0.6.0"' in SOURCE, "versão não atualizada"
+    assert "MouseButton1Click" not in executable, \
+        "MouseButton1Click voltou (clique deve ser Activated+guarda)"
+    assert "connectTap" in executable, "connectTap sumiu"
 
     for w, h in [(960, 324), (1920, 1008), (1280, 684), (640, 284),
                  (390, 700), (2560, 1404)]:
@@ -1161,6 +1950,52 @@ if __name__ == "__main__":
                           '_G.__NO_PING = true\n'
                           'getexecutorname = function() return "Xeno" end\n'
                           'EXPECT_EXECUTOR = "Xeno"'))
+
+    run_scenario("scroll touch (gesto/card/toggle/slider/aba)", SCROLL,
+                 820, 360)
+    run_scenario("ícones novos (peças/recolor/hover)", ICONS)
+    run_scenario("capa layout (banner/alturas/passivo)", COVER_LAYOUT)
+    run_scenario("capa fallback PlaceId", COVER_CHECK, prelude=(
+        '_G.__FAIL_IMAGE_PATTERNS = { "id=654321" }\n'
+        'EXPECT_IMAGE = "rbxthumb://type=GameThumbnail&id=123456&w=768&h=432"\n'
+        'EXPECT_PLACEHOLDER = false\n'
+        'EXPECT_SEQUENCE = {'
+        ' "rbxthumb://type=GameThumbnail&id=654321&w=768&h=432",'
+        ' "rbxthumb://type=GameThumbnail&id=123456&w=768&h=432" }'))
+    run_scenario("capa fallback ícone do produto", COVER_CHECK, prelude=(
+        '_G.__FAIL_IMAGE_PATTERNS = { "GameThumbnail" }\n'
+        '_G.__ICON_ASSET_ID = 777\n'
+        'EXPECT_IMAGE = "rbxassetid://777"\n'
+        'EXPECT_PLACEHOLDER = false'))
+    run_scenario("capa fallback GameIcon", COVER_CHECK, prelude=(
+        '_G.__FAIL_IMAGE_PATTERNS = { "GameThumbnail", "rbxassetid" }\n'
+        '_G.__ICON_ASSET_ID = 777\n'
+        'EXPECT_IMAGE = "rbxthumb://type=GameIcon&id=654321&w=150&h=150"\n'
+        'EXPECT_PLACEHOLDER = false'))
+    run_scenario("capa falha total (placeholder)", COVER_CHECK, prelude=(
+        '_G.__FAIL_IMAGE_PATTERNS = { "GameThumbnail", "rbxassetid",'
+        ' "GameIcon" }\n'
+        '_G.__ICON_ASSET_ID = 777\n'
+        'EXPECT_IMAGE = "rbxthumb://type=GameIcon&id=654321&w=150&h=150"\n'
+        'EXPECT_PLACEHOLDER = true\n'
+        'EXPECT_STATUS = "Sem capa disponível"'))
+    run_scenario("capa mapa local Studio", COVER_CHECK, prelude=(
+        'game.PlaceId = 0\ngame.GameId = 0\n'
+        'EXPECT_IMAGE = ""\n'
+        'EXPECT_PLACEHOLDER = true\n'
+        'EXPECT_STATUS = "Sem capa (mapa local)"\n'
+        'EXPECT_MAP_NAME = "Mapa local (Studio)"\n'
+        'EXPECT_NO_MARKET = true'))
+    run_scenario("capa via PreloadAsync", COVER_CHECK, prelude=(
+        '_G.__LOAD_ON_PRELOAD = { "GameThumbnail" }\n'
+        'EXPECT_IMAGE = "rbxthumb://type=GameThumbnail&id=654321&w=768&h=432"\n'
+        'EXPECT_PLACEHOLDER = false\n'
+        'EXPECT_PRELOAD = "GameThumbnail"'))
+    run_scenario("auditoria A1/A2/A4/A6/A7/A10 (retry/utf8)", AUDIT,
+                 prelude=('_G.__FAIL_MARKET = true\n_G.__FAIL_THUMB = true\n'
+                          '_G.__NO_PING = true\n'
+                          '__services.Players.LocalPlayer.DisplayName'
+                          ' = "Énzo"'))
 
     # perfis de executor
     run_scenario("perfil sem getgenv/identifyexecutor", PROFILE)

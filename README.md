@@ -1,6 +1,6 @@
 # Bot
 
-Projeto de script em Lua para Roblox. Etapa atual: **UI v0.5.0**.
+Projeto de script em Lua para Roblox. Etapa atual: **UI v0.6.0**.
 
 ## Loadstring
 
@@ -19,19 +19,78 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/tiagoxt77/Bot-Scripts
 - Abas com ícone desenhado + nome: Início (casa), Módulos (grade),
   Configurações (engrenagem); `CreateTab("Nome", "home")` aceita ícone
 - Aba **Início** é um dashboard: avatar, apelido, @nickname, UserId,
-  mapa atual + PlaceId + jogadores no servidor, FPS e ping ao vivo,
-  executor em uso, plataforma, versão do Bot e tempo de sessão
-  (atualiza só com a aba visível e a janela aberta; falhas de
-  serviço viram fallback, nunca erro)
+  **capa do mapa** (banner 16:9 com nome sobreposto e chips de
+  servidor) + PlaceId + jogadores, FPS e ping ao vivo, executor em
+  uso, plataforma, versão do Bot e tempo de sessão (atualiza só com
+  a aba visível e a janela aberta; falhas de serviço viram fallback,
+  nunca erro)
+- **Scroll no celular:** cards passivos e lista ativa (o gesto rola
+  começando em qualquer card/avatar/label), clique só em toque curto
+  sem arrasto (`Activated` com guarda), slider com trava de direção
+  (vertical rola sem mudar o valor, horizontal ajusta, toque aplica
+  ao soltar), scrollbar visível com calha fora da alça de resize
+- Ícones redesenhados com traço único (casa, grade, engrenagem,
+  batimento, sinal, pin de mapa, chip e botões da janela)
 - Componentes: label, botão, toggle, slider (passo decimal opcional)
   e notificações (toast que não expira com a janela escondida)
 - Multi-touch seguro: só o dedo que começou o arrasto move/encerra;
   girar a tela funciona em qualquer estado (inclusive minimizado +
   maximizado e escondido)
-- `RightShift` ou o botão flutuante **Bot** mostra/esconde a janela
+- `RightShift` mostra/esconde; no celular, minimizar esconde o
+  conteúdo e o botão flutuante **Bot** (só com a janela escondida,
+  para não bloquear o scroll) traz de volta
 - Reexecutar o loadstring limpa a cópia anterior
 
 ## Changelog
+
+### v0.6.0
+
+Scroll no celular, ícones novos e capa do mapa.
+
+- **Scroll (causa-raiz):** os cards eram `Active=true` e cobriam
+  ~90% da lista, sinkando o gesto de rolagem; a lista em si era
+  passiva. Agora cards/labels/avatar/banner são passivos e quem
+  sinka é a lista (`Active=true`, scrollbar 6px com inset e
+  transparência 0.35, `ElasticBehavior=Always`,
+  `AutomaticCanvasSize.Y` como rede, calha direita de 14px no
+  celular e bordas de resize de 12px). Sem sink de câmera para
+  scroll. Clique virou `Activated` com guarda de deslocamento
+  (≤16px) e duração (≤0.8s): arrastar para rolar por cima de
+  botão/toggle/aba não dispara. Slider com trava de direção:
+  após 8px, horizontal ajusta (com sink), vertical rola a lista
+  sem mudar o valor; toque sem arrasto aplica ao soltar. Botão
+  flutuante só aparece com a janela escondida (não bloqueia mais
+  a base da lista; esconder no celular = minimizar).
+- **Ícones:** conjunto redesenhado (caixa 20 escalável, traço
+  único 1.8): casa, grade 2×2, engrenagem de 8 dentes, batimento
+  (FPS), barras de sinal (ping), pin de mapa, chip (sistema) e
+  minimizar/maximizar/restaurar/fechar — tamanhos explícitos
+  20 (aba) / 18 (dashboard) / 16 (janela), recolor ativo preto
+  sobre branco, inativo cinza, hover claro.
+- **Capa do mapa:** banner 16:9 com inset, teto de 180px de
+  altura e 560px de largura, `ScaleType=Crop`, degradê com o nome
+  do mapa sobreposto, chips "MAPA ATUAL" e servidor (JobId curto),
+  PlaceId e jogadores abaixo. Fonte: `GameThumbnail` 768×432
+  (GameId → PlaceId), fallback para ícone quadrado
+  (`IconImageAssetId` → `GameIcon`) e placeholder honesto
+  ("Carregando capa…" / "Sem capa disponível" / mapa local no
+  Studio, sem tentar). Detecção por `PreloadAsync` + `IsLoaded` +
+  timeout de 7s com token, fade-in, retry com throttle de 30s ao
+  reabrir/mostrar. Altura do card acompanha a largura da coluna.
+- **Auditoria v0.5.0:** timeout + throttle de retry no nome do
+  mapa e no avatar, inicial do avatar em UTF-8 (acento/emoji),
+  FPS não mistura valor de antes da pausa, conexão do FPS fora da
+  lista global (sem vazamento), tocar na aba já ativa dispara
+  retry, rótulos curtos ("Jogadores", "Bot", "Sessão"), altura de
+  label estimada pela largura real da lista, `MinTextSize` 8 na
+  sidebar estreita e limpezas menores.
+- **Testes:** mock expandido com hit-test + gesto simulado
+  (card/avatar/label/toggle/botão/slider/aba/scrollbar), auditoria
+  estática de `Active` nas listas, overflow por aba, ícones
+  (peças/recolor/hover) e cenários de capa (GameId, PlaceId,
+  ícone, GameIcon, falha total, Studio, PreloadAsync, alturas).
+  Suíte inteira verde no mock; runtime no celular **NOT TESTED**
+  até o teste no aparelho.
 
 ### v0.5.0
 
