@@ -325,3 +325,72 @@ Regra (não regredir):
 - [ ] BotUI.txt idêntico ao BotUI.lua; README/changelog atualizados
 - [ ] Push verificado lendo de volta do GitHub (v0.6.0 presente)
 - [ ] Runtime no executor do Enzo: NOT TESTED até o print dele
+
+## Responsivo e maximizar (v0.7.0)
+
+- Breakpoints pelo tamanho da JANELA: Compacto W<540, Normal
+  540–819, Amplo-baixo W≥820/H<460 (celular maximizado),
+  Amplo-alto W≥820/H≥460 (PC maximizado). Escala
+  `s=clamp(0.75*(H/360)+0.25*(W/560),0.88,1.30)` quantizada
+  0,02; tokens-âncora por modo (sidebar 148/148/178/216 via
+  `clamp(0.19W,148,216)`, aba 38/40/44/52, avatar 60/68/72/108).
+  Largura vira coluna, não fonte gigante: altura é o limite no
+  celular maximizado. Sem `UIScale` global (hit-test/scroll).
+- `applyResponsive(w,h,force)` é o único caminho de layout:
+  início do tween com tamanho-alvo, fim do tween forçado com
+  tamanho real, resize manual quantizado por chave
+  (modo|s|sidebar|grade/4|h/8). Sinal de `AbsoluteSize` durante
+  tween/arrasto NÃO faz layout (A12 resolvido; mock conta sets
+  de `List.Size` no tween passo a passo).
+- B1 (coluna encostada à esquerda no print da v0.6.0): cache
+  antigo chaveado por `min(available,640)` saturava e congelava
+  a âncora esquerda quando o tween cruzava 626–640. Lista agora
+  sempre centrada (âncora 0,5, offset -4 pela calha de resize),
+  grade `min(pagesW-pad-padR-8, 616|884)`, layout de TODAS as
+  abas (aba nova nasce no tamanho certo mesmo inativa).
+- Grade: holders de linha na `UIListLayout` + posição manual;
+  componentes registrados com `layout(cardW,tokens)->altura`
+  (label/slider linha inteira, toggle/botão empacotam 2/linha
+  no amplo; alturas refeitas a cada layout — B6). Dashboard:
+  estreito empilha; amplo Perfil|Sistema + Mapa|FPS/PING.
+  Cards continuam passivos (regra de scroll da v0.6.0).
+- Sistema: células registradas (executor/plataforma/Bot/sessão/
+  servidor/memória/resolução); estreito 6 linhas, Amplo-baixo
+  2×2 linha única (sessão no perfil), Amplo-alto 2×3
+  rótulo-sobre-valor com ícone. Memória via `gcinfo()` ou
+  `collectgarbage("count")` em pcall (KB→MB), resolução do
+  viewport; atualização 1×/s só com aba visível. Ícones só
+  reconstróem quando o tamanho muda de âncora; `buildIcon`
+  coleta filhos antes de destruir (mutação durante iteração).
+- Bugs de maximizar corrigidos: toque na alça não desmaximiza
+  (limiar 6px descontado do delta, B2); `logicalPosition`
+  sincroniza no `supersedeAnim` (B3); mostrar/esconder faz snap
+  da geometria do estado (B4); botões durante tween enfileiram
+  a última intenção (B5); restaurar usa `fitClampPos` e não
+  reescreve o salvo com limite de tela (B7); girar durante
+  arrasto adia via `pendingViewport` (B8); `CanvasPosition`
+  clampado + scrollbar some quando cabe (B11); chips da capa
+  proporcionais, servidor some <320px (B12); sombra afina
+  maximizada (fator 0,45), watermark longe dos dots, toasts
+  sobem maximizado; maximizar do minimizado maximiza de
+  verdade, min+max restaura, duplo-toque no canto centraliza
+  (B13); margem do maximizado proporcional em viewport
+  minúsculo, nunca zero (B14); teto 1140×720.
+- Limites honestos: `AbsoluteSize` síncrono após set de `Size`
+  não é garantido — mitigado por layout com geometria-alvo
+  conhecida + layout final forçado. Mudança só de `topInset`
+  sem mudança de tamanho não dispara revalidação (hipótese B14,
+  sem sinal confiável). Mock não prova engine/executor real.
+
+## Checklist de regressão v0.7.0 (além dos anteriores)
+
+- [ ] Mock verde incl. responsivo celular/PC, B1–B8 passo a
+      passo, ciclo maximizar/minimizado, sistema memória/resolução
+- [ ] Celular: print normal + maximizado proporcionais (grade
+      2 colunas, sem vazio à direita, sistema legível)
+- [ ] Maximizar/restaurar repetido e rápido; girar maximizado;
+      toque na borda maximizado não desmaximiza; arrastar desmaximiza
+- [ ] Título/toast mostram v0.7.0 (cache do raw); executor no
+      sistema confirma qual executor o Enzo usa
+- [ ] BotUI.txt idêntico; push verificado lendo de volta
+- [ ] Runtime no celular: NOT TESTED até o print dele

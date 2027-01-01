@@ -1,6 +1,6 @@
 # Bot
 
-Projeto de script em Lua para Roblox. Etapa atual: **UI v0.6.0**.
+Projeto de script em Lua para Roblox. Etapa atual: **UI v0.7.0**.
 
 ## Loadstring
 
@@ -15,13 +15,20 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/tiagoxt77/Bot-Scripts
 - Botões de minimizar, maximizar e fechar com ícones desenhados e animação
 - Clique duplo na barra de título alterna maximizar
 - Animações, efeitos de hover/clique e transições entre abas
-- Sidebar responsiva com rolagem em janelas estreitas e muitas abas
+- **Responsivo de verdade (v0.7.0):** breakpoints pelo tamanho da
+  janela (Compacto/Normal/Amplo-baixo/Amplo-alto) com escala
+  proporcional de sidebar, abas, título, avatar, fontes e cards;
+  maximizado reflui em grade de 2 colunas (Início: Perfil|Sistema e
+  Mapa|FPS sobre PING; Módulos/Configurações: toggle/botão 2 por
+  linha) — nada de card esticado com vazio
 - Abas com ícone desenhado + nome: Início (casa), Módulos (grade),
   Configurações (engrenagem); `CreateTab("Nome", "home")` aceita ícone
 - Aba **Início** é um dashboard: avatar, apelido, @nickname, UserId,
   **capa do mapa** (banner 16:9 com nome sobreposto e chips de
-  servidor) + PlaceId + jogadores, FPS e ping ao vivo, executor em
-  uso, plataforma, versão do Bot e tempo de sessão (atualiza só com
+  servidor) + PlaceId + jogadores, FPS e ping ao vivo (com barra no
+  PC maximizado), sistema em grade (executor, plataforma, Bot,
+  servidor, memória Lua, resolução e sessão — sessão migra para o
+  perfil no amplo; atualiza só com
   a aba visível e a janela aberta; falhas de serviço viram fallback,
   nunca erro)
 - **Scroll no celular:** cards passivos e lista ativa (o gesto rola
@@ -42,6 +49,51 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/tiagoxt77/Bot-Scripts
 - Reexecutar o loadstring limpa a cópia anterior
 
 ## Changelog
+
+### v0.7.0
+
+Maximizado proporcional: escala responsiva, grade e sistema novo.
+
+- **Escala/breakpoints:** Compacto (W<540), Normal (540–819),
+  Amplo-baixo (W≥820, H<460 — celular maximizado) e Amplo-alto
+  (W≥820, H≥460 — PC maximizado). Fator de escala com peso na
+  altura e clamp 0,88–1,30; tokens por modo ajustam sidebar
+  (148→216), altura/ícone/fonte das abas, título e botões,
+  paddings/gaps/raios, avatar (60→108), fontes, altura dos cards,
+  capa do mapa e componentes. Sem `UIScale` global: layout por
+  registro de componentes, aplicado no início do tween (tamanho-
+  alvo), quantizado no resize manual e forçado ao fim do tween —
+  nunca por frame (resíduo A12 resolvido).
+- **Reflow:** no amplo o Início vira grade de 2 colunas
+  (Perfil|Sistema, Mapa|FPS sobre PING com subtítulo e barra no
+  PC), Módulos/Configurações empacotam toggle/botão 2 por linha
+  (slider/label na linha inteira) e a sidebar do PC maximizado
+  ganha card de rodapé com avatar/nome. Teto do maximizado agora
+  1140×720 (acima disso a grade não cresce e só sobrava vazio).
+- **Sistema do Início:** grade ícone+rótulo+valor com executor
+  (nome+versão), plataforma, Bot, servidor (JobId curto), memória
+  Lua (`gcinfo`/`collectgarbage` em `pcall`), resolução e sessão;
+  estreito 6 linhas, Amplo-baixo 2×2, Amplo-alto 2×3. Valores com
+  fallback honesto, atualização 1×/s só com a aba visível.
+- **Bugs do maximizar (auditoria B1–B14):** coluna não congela
+  mais encostada à esquerda (cache de layout saturado em
+  `min(available, 640)`), layout final garantido ao fim do tween,
+  toque puro na alça não desmaximiza (limiar de 6px), botões
+  durante animação enfileiram a intenção em vez de descartar,
+  mostrar maximizado restaura o tamanho final, posição lógica
+  sincroniza ao interromper tween, restaurar cabe na tela sem
+  encolher o tamanho salvo, girar durante arrasto adia a
+  revalidação, `CanvasPosition` clampado e scrollbar some quando
+  o conteúdo cabe, chips da capa proporcionais (servidor some em
+  capa estreita), sombra afina maximizada, watermark/toasts fora
+  do canto de resize, maximizar a partir do minimizado maximiza
+  de verdade e toque duplo no canto centraliza no tamanho padrão.
+- **Testes:** mock expandido (responsivo celular/PC maximizado,
+  grade e tokens, sistema com memória/resolução reais no mock,
+  bugs B1–B8 com tween passo a passo e contagem de layouts,
+  ciclo maximizar/restaurar/minimizado repetido). Suíte inteira
+  verde no mock + prévia visual conferida; runtime no celular
+  **NOT TESTED** até o print maximizado/normal.
 
 ### v0.6.0
 

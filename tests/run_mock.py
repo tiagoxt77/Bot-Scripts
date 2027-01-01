@@ -357,6 +357,9 @@ InstanceMT = {
       return
     end
     self._props[key] = value
+    if key == "Size" and self._props.Name == "List" then
+      _G.__listSizeSets = (_G.__listSizeSets or 0) + 1
+    end
     if key == "Image" then
       _G.__imageSets = _G.__imageSets or {}
       table.insert(_G.__imageSets,
@@ -483,6 +486,8 @@ function services.TweenService:Create(obj, _, props)
     _done = false }
   function tween:Play()
     if _G.__DEFER then
+      self._start = {}
+      for k in pairs(self._props) do self._start[k] = self._obj[k] end
       table.insert(pendingTweens, self)
     else
       self:_finish("Completed")
@@ -498,6 +503,22 @@ function services.TweenService:Create(obj, _, props)
   end
   function tween:Cancel() self:_finish("Cancelled") end
   return tween
+end
+function stepTweens(alpha)
+  for _, t in ipairs(pendingTweens) do
+    if not t._done then
+      for k, v in pairs(t._props) do
+        local a = t._start and t._start[k]
+        if type(v) == "table" and v.X and a and a.X then
+          t._obj[k] = UDim2.new(
+            a.X.Scale + (v.X.Scale - a.X.Scale) * alpha,
+            a.X.Offset + (v.X.Offset - a.X.Offset) * alpha,
+            a.Y.Scale + (v.Y.Scale - a.Y.Scale) * alpha,
+            a.Y.Offset + (v.Y.Offset - a.Y.Offset) * alpha)
+        end
+      end
+    end
+  end
 end
 function completeTweens()
   local queue = {}
@@ -766,13 +787,13 @@ assert(y >= 12, "maximizado: topo colado y=" .. y)
 assert(x >= 12, "maximizado: esquerda colada x=" .. x)
 assert(x + w <= vpW - 12 + 0.01, "maximizado: direita colada")
 assert(y + h <= vpH - 12 + 0.01, "maximizado: baixo colado")
-assert(w <= 1180 and h <= 800, "maximizado sem teto: " .. w .. "x" .. h)
+assert(w <= 1140 and h <= 720, "maximizado sem teto: " .. w .. "x" .. h)
 assert(floatBtn.Visible == false, "flutuante deveria sumir maximizado")
 local contentW = list.Size.X.Offset
-assert(contentW <= 640, "coluna de conteúdo estourou: " .. contentW)
+assert(contentW <= 926, "grade de conteúdo estourou: " .. contentW)
 assert(contentW >= 200, "coluna de conteúdo pequena demais: " .. contentW)
 local sidebarW = sidebar.Size.X.Offset
-assert(sidebarW >= 132 and sidebarW <= 176, "sidebar fora da faixa: " .. sidebarW)
+assert(sidebarW >= 72 and sidebarW <= 216, "sidebar fora da faixa: " .. sidebarW)
 print(string.format("MAX vp=%dx%d pos=%.0f,%.0f size=%.0fx%.0f sidebar=%d content=%d",
   vpW, vpH, x, y, w, h, sidebarW, contentW))
 
@@ -818,9 +839,9 @@ __services.UserInputService.InputEnded:Fire(input)
 local ex, ey = posOf(root)
 local ew, eh = sizeOf(root)
 assert(ex == ax and ey == ay, "redimensionar moveu a janela")
-local expectW = math.min(aw + 60, vpW - math.max(ax, 0) - 8)
+local expectW = math.min(aw + 55, vpW - math.max(ax, 0) - 8) -- delta - limiar 6px
 local expectH = math.max(math.min(240, vpH - 16),
-  math.min(ah + 40, vpH - math.max(ay, 0) - 8))
+  math.min(ah + 37, vpH - math.max(ay, 0) - 8))
 assert(ew == expectW and eh == expectH,
   string.format("resize errado: %dx%d -> %dx%d", aw, ah, ew, eh))
 assert(sinkCount() == 0, "sink vazou após resize")
@@ -866,13 +887,14 @@ tapBtn(minimizeBtn)
 gui:SetAbsoluteSizeForTest(Vector2.new(684, 1280))
 assertInside(684, 1280, "min+max girado")
 local mmW, mmH = sizeOf(root)
-assert(mmH == 43, "min+max girado: altura deveria ser título, veio " .. mmH)
+assert(mmH == 45, -- titlebar Amplo-baixo 44+1
+   "min+max girado: altura deveria ser título, veio " .. mmH)
 assert(mmW == 684 - 24, "min+max girado: largura deveria acompanhar, veio " .. mmW)
 assert(body.Visible == false, "min+max: body deveria estar escondido")
 -- voltar do minimizado já na tela girada: altura maximizada nova
 tapBtn(minimizeBtn)
 local _, fullH = sizeOf(root)
-assert(fullH == 800, "voltar do min+max girado: altura " .. fullH)
+assert(fullH == 720, "voltar do min+max girado: altura " .. fullH)
 assertInside(684, 1280, "max girado após voltar")
 tapBtn(maximizeBtn)
 gui:SetAbsoluteSizeForTest(Vector2.new(1280, 684))
@@ -911,8 +933,8 @@ assert(x >= 0 and y >= 0 and x + w <= VP_W and y + h <= VP_H,
 tapBtn(find(gui, "Maximize"))
 x, y = posOf(root)
 w, h = sizeOf(root)
-assert(x >= 12 and y >= 12 and x + w <= VP_W - 12 + 0.01
-  and y + h <= VP_H - 12 + 0.01,
+assert(x >= 4 and y >= 4 and x + w <= VP_W - 4 + 0.01
+  and y + h <= VP_H - 4 + 0.01,
   string.format("maximizado em tela pequena estourou: %.0f,%.0f %.0fx%.0f", x, y, w, h))
 local sidebarW = find(gui, "Sidebar").Size.X.Offset
 assert(sidebarW < w, "sidebar tomou a janela inteira")
@@ -970,7 +992,7 @@ assert(w1 == w0 and h1 == h0, "segundo dedo redimensionou")
 touchEnd(r2)
 touchMove(r1, 860, 540)
 w1, h1 = sizeOf(root)
-assert(w1 == w0 + 60 and h1 == h0 + 40, "dono não redimensionou")
+assert(w1 == w0 + 55 and h1 == h0 + 37, "dono não redimensionou (delta-limiar)")
 touchEnd(r1)
 assert(sinkCount() == 0, "sink vazou após resize multi-touch")
 
@@ -1202,7 +1224,7 @@ local f2 = touch(mmx + 100, mmy + 20)
 dragArea.InputBegan:Fire(f2)
 touchMove(f2, mmx + 160, mmy + 80)
 local w2, h2 = sizeOf(root)
-assert(h2 == 43, "drag min+max restaurou altura sem body: " .. h2)
+assert(h2 == 45, "drag min+max restaurou altura sem body: " .. h2)
 assert(body.Visible == false, "drag min+max mostrou o body")
 touchEnd(f2)
 tapBtn(minimizeBtn)
@@ -1234,7 +1256,7 @@ local c3 = touch(900, 600)
 handle.InputBegan:Fire(c3)
 touchMove(c3, 960, 640)
 local w4, h4 = sizeOf(root)
-assert(w4 == defW + 60 and h4 == defH + 40,
+assert(w4 == defW + 55 and h4 == defH + 37,
   "terceiro toque redisparou o tamanho padrão em vez de redimensionar")
 touchEnd(c3)
 assert(sinkCount() == 0, "sink vazou no canto")
@@ -1289,7 +1311,7 @@ handle.InputBegan:Fire(finger)
 local w0, h0 = sizeOf(root)
 touchMove(finger, 840, 460)
 local w1, h1 = sizeOf(root)
-assert(w1 == w0 - 60 and h1 == h0 - 40, "resize durante animação não assumiu")
+assert(w1 == w0 - 55 and h1 == h0 - 37, "resize durante animação não assumiu")
 touchEnd(finger)
 completeTweens()
 local w2, h2 = sizeOf(root)
@@ -1378,7 +1400,7 @@ assert(find(gui, "ExecutorValue").Text == "Delta 2.0",
   "executor: " .. find(gui, "ExecutorValue").Text)
 assert(find(gui, "PlatformValue").Text == "Toque (mobile)",
   "plataforma: " .. find(gui, "PlatformValue").Text)
-assert(find(gui, "BotVersionValue").Text == "v0.6.0")
+assert(find(gui, "BotVersionValue").Text == "v0.7.0")
 assert(find(gui, "SessionValue").Text:match("^%d%d:%d%d$"),
   "sessão: " .. find(gui, "SessionValue").Text)
 assert(find(gui, "PingValue").Text == "42 ms",
@@ -1470,10 +1492,10 @@ for _, list in ipairs({ homeList, sidebarList }) do
   assert(list.AutomaticCanvasSize == Enum.AutomaticSize.Y,
     "AutomaticCanvasSize.Y como rede")
 end
--- calha direita no celular: lista 338 (352-14), ancorada à esquerda
-assert(homeList.Size.X.Offset == 338,
+-- grade celular: lista = páginas (352), grade 320, calha no padR
+assert(homeList.Size.X.Offset == 344,
   "lista celular com calha: " .. homeList.Size.X.Offset)
-assert(homeList.AnchorPoint.X == 0, "lista celular ancorada à esquerda")
+assert(homeList.AnchorPoint.X == 0.5, "lista sempre centrada (B1)")
 
 -- auditoria estática: dentro das listas só GuiButton é Active
 for _, list in ipairs(findAll(gui, "List")) do
@@ -1502,7 +1524,7 @@ end
 
 -- overflow por aba no celular (820x360, lista visível 277)
 local visibleH = homeList.AbsoluteSize.Y
-assert(visibleH == 277, "altura visível da lista: " .. visibleH)
+assert(visibleH == 279, "altura visível da lista: " .. visibleH)
 assert(homeList.CanvasSize.Y.Offset > visibleH + 200,
   "Início deveria rolar bastante: canvas " .. homeList.CanvasSize.Y.Offset)
 tapBtn(find(gui, "MódulosTab"))
@@ -1628,13 +1650,15 @@ assert(approx(slider.Get(), 25, 2), "tap slider 25%: " .. slider.Get())
 
 -- altura de label pela largura real (A14)
 local longHolder = tab:AddLabel(string.rep("a", 100))
-assert(longHolder.Size.Y.Offset == 50,
-  "label longo em lista 338: altura " .. longHolder.Size.Y.Offset)
+assert(longHolder.Size.Y.Offset == 34,
+  "label longo compacto: altura " .. longHolder.Size.Y.Offset)
 tapBtn(find(gui, "Maximize"))
-local wideHolder = tab:AddLabel(string.rep("a", 100))
-assert(wideHolder.Size.Y.Offset == 35,
-  "label longo maximizado (lista 623): altura " .. wideHolder.Size.Y.Offset)
+-- B6: o MESMO label refaz a altura na grade ampla (1 linha)
+assert(longHolder.Size.Y.Offset == 18,
+  "label longo maximizado não refez altura: " .. longHolder.Size.Y.Offset)
 tapBtn(find(gui, "Maximize"))
+assert(longHolder.Size.Y.Offset == 34,
+  "label longo ao restaurar não refez altura: " .. longHolder.Size.Y.Offset)
 
 -- sidebar com muitas abas: gesto sobre aba rola sem trocar
 for i = 1, 12 do Bot:CreateTab("Extra " .. i) end
@@ -1660,7 +1684,7 @@ assert(r.sinker == homeList and homeList.CanvasPosition.Y > 0,
   "gesto na scrollbar não rolou")
 local edgeRight = find(gui, "ResizeEdgeRight")
 local edgeBottom = find(gui, "ResizeEdgeBottom")
-assert(edgeRight.Size.X.Offset == 12, "borda direita deveria ser 12px")
+assert(edgeRight.Size.X.Offset == 8, "borda direita deveria ser 8px")
 assert(edgeBottom.Size.Y.Offset == 12, "borda inferior deveria ser 12px")
 homeList.CanvasPosition = Vector2.new(0, 0)
 local rootX, rootY, rootW = rectOf(root)
@@ -1804,11 +1828,11 @@ runDelays()
 local gui = guiOf()
 local banner = find(gui, "MapBanner")
 local holder = banner.Parent.Parent
--- PC normal: lista 398, card 368, banner 352x180, holder 246
-assert(banner.Size.X.Offset == 352 and banner.Size.Y.Offset == 180,
+-- PC normal: grade 372, capa 356x180 (teto), linha 240
+assert(banner.Size.X.Offset == 356 and banner.Size.Y.Offset == 180,
   string.format("banner normal %dx%d", banner.Size.X.Offset,
     banner.Size.Y.Offset))
-assert(holder.Size.Y.Offset == 246, "holder normal " .. holder.Size.Y.Offset)
+assert(holder.Size.Y.Offset == 240, "holder normal " .. holder.Size.Y.Offset)
 -- banner e filhos passivos (não bloqueiam scroll)
 assert(banner.Active == false, "banner Active")
 for _, entry in ipairs(descendantsOf(banner)) do
@@ -1824,19 +1848,21 @@ local placeLabel
 for _, label in ipairs(findAll(gui, "RowLabel")) do
   if label.Text == "PlaceId" then placeLabel = label end
 end
-assert(placeLabel.Position.Y.Offset == 196, "linha PlaceId y")
--- maximizado: banner limitado a 560x180, holder 246
+assert(placeLabel.Position.Y.Offset == 194, "linha PlaceId y")
+-- maximizado PC: coluna 427, capa 407x229 (16:9), linha 303
 tapBtn(find(gui, "Maximize"))
-assert(banner.Size.X.Offset == 560 and banner.Size.Y.Offset == 180,
+assert(banner.Size.X.Offset == 407 and banner.Size.Y.Offset == 229,
   string.format("banner maximizado %dx%d", banner.Size.X.Offset,
     banner.Size.Y.Offset))
-assert(holder.Size.Y.Offset == 246, "holder maximizado")
+holder = banner.Parent.Parent
+assert(holder.Size.Y.Offset == 303, "holder maximizado " .. holder.Size.Y.Offset)
 -- girar p/ retrato maximizado: banner encolhe 16:9
 gui:SetAbsoluteSizeForTest(Vector2.new(390, 700))
-assert(banner.Size.X.Offset == 167 and banner.Size.Y.Offset == 94,
+assert(banner.Size.X.Offset == 171 and banner.Size.Y.Offset == 96,
   string.format("banner retrato %dx%d", banner.Size.X.Offset,
     banner.Size.Y.Offset))
-assert(holder.Size.Y.Offset == 160, "holder retrato " .. holder.Size.Y.Offset)
+holder = banner.Parent.Parent
+assert(holder.Size.Y.Offset == 154, "holder retrato " .. holder.Size.Y.Offset)
 assert(placeLabel.Position.Y.Offset == 110, "linha PlaceId retrato")
 print("COVER-LAYOUT OK")
 """
@@ -1852,8 +1878,15 @@ local labels = {}
 for _, label in ipairs(findAll(gui, "RowLabel")) do
   labels[label.Text] = true
 end
+for _, key in ipairs({ "executor", "platform", "bot", "session",
+  "server", "memory", "resolution" }) do
+  local label = find(gui, "SysLabel_" .. key)
+  assert(label, "célula de sistema faltando: " .. key)
+  labels[label.Text] = true
+end
 for _, expected in ipairs({ "PlaceId", "Jogadores", "Executor",
-  "Plataforma", "Bot", "Sessão" }) do
+  "Plataforma", "Bot", "Sessão", "Servidor", "Memória Lua",
+  "Resolução" }) do
   assert(labels[expected], "rótulo faltando: " .. expected)
 end
 assert(not labels["Jogadores no servidor"], "rótulo longo voltou")
@@ -1905,6 +1938,285 @@ def run_scenario(name, scenario, w=1280, h=684, prelude="", defer=False):
     print(f"[{name}] passou")
 
 
+
+RESPONSIVE_PHONE = r"""
+-- Celular landscape 960x324: normal compacto -> maximizado Amplo-baixo
+local Bot = loadBot()
+runDelays()
+local gui = guiOf()
+local root = rootOf(gui)
+local sidebar = find(gui, "Sidebar")
+local list = findAll(gui, "List")[1]
+local function cardOf(name) return find(gui, name).Parent end
+-- normal: janela 500x308, sidebar 148, aba 38, avatar 60
+local w, h = sizeOf(root)
+assert(w == 500, "normal celular largura " .. w)
+assert(sidebar.Size.X.Offset == 148, "sidebar compacta")
+assert(find(gui, "InícioTab").Size.Y.Offset == 38, "aba compacta 38")
+local av0 = find(gui, "AvatarHolder").Size.X.Offset
+assert(av0 >= 59 and av0 <= 60, "avatar compacto ~60: " .. av0)
+assert(find(gui, "DisplayName").TextSize == 16, "nome compacto 16")
+-- sistema estreito: 6 linhas visíveis, resolução escondida
+assert(find(gui, "SessionValue").Visible == true, "sessão no sistema estreito")
+assert(find(gui, "MemoryValue").Visible == true, "memória no sistema estreito")
+assert(find(gui, "ResolutionValue").Visible == false, "resolução escondida estreito")
+assert(find(gui, "ProfileSessionValue").Visible == false, "sessão perfil escondida estreito")
+
+tapBtn(find(gui, "Maximize"))
+w, h = sizeOf(root)
+assert(w == 936 and h == 300, "max celular " .. w .. "x" .. h)
+assert(sidebar.Size.X.Offset == 178, "sidebar amplo-baixo " .. sidebar.Size.X.Offset)
+assert(find(gui, "InícioTab").Size.Y.Offset == 44, "aba amplo-baixo 44")
+assert(find(gui, "TabIcon").Size.X.Offset == 22, "ícone aba 22")
+assert(find(gui, "TitleBar").Size.Y.Offset == 44, "titlebar 44")
+assert(find(gui, "AvatarHolder").Size.X.Offset == 72, "avatar 72")
+assert(find(gui, "DisplayName").TextSize == 20, "nome 20")
+-- grade: perfil e sistema lado a lado, mesma linha/altura, sem vazio
+local profile = find(gui, "AvatarHolder").Parent
+local system = find(gui, "ExecutorValue").Parent
+assert(profile.Position.Y.Offset == system.Position.Y.Offset, "perfil|sistema mesma linha")
+assert(system.Position.X.Offset > profile.Position.X.Offset, "sistema à direita")
+assert(profile.Size.X.Offset < 400, "perfil não estica: " .. profile.Size.X.Offset)
+assert(profile.Size.Y.Offset == system.Size.Y.Offset, "alturas iguais linha 1")
+-- mapa à esquerda, FPS/PING empilhados à direita
+local map = find(gui, "MapBanner").Parent
+local fps = find(gui, "FpsValue").Parent
+local ping = find(gui, "PingValue").Parent
+assert(fps.Position.X.Offset > map.Position.X.Offset, "FPS à direita do mapa")
+assert(ping.Position.Y.Offset > fps.Position.Y.Offset, "PING abaixo do FPS")
+assert(fps.Size.X.Offset < 400, "FPS não estica: " .. fps.Size.X.Offset)
+-- sessão migra p/ perfil; sistema 2x2 sem sessão/memória/resolução
+assert(find(gui, "ProfileSessionValue").Visible == true, "sessão no perfil amplo")
+assert(find(gui, "SessionValue").Visible == false, "sessão fora do sistema amplo")
+assert(find(gui, "MemoryValue").Visible == false, "memória fora amplo-baixo")
+assert(find(gui, "ServerValue").Visible == true, "servidor no 2x2")
+-- B1: lista centrada, gutters quase simétricos (calha 8 à direita)
+local pages = find(gui, "Pages")
+local pagesW = pages.AbsoluteSize.X
+local listW = list.Size.X.Offset
+local leftGutter = pagesW / 2 - 4 - listW / 2
+local rightGutter = pagesW - (leftGutter + listW)
+assert(leftGutter >= -1, "lista encostada à esquerda (B1): " .. leftGutter)
+assert(math.abs(leftGutter - rightGutter) <= 9,
+  "gutters assimétricos: " .. leftGutter .. "/" .. rightGutter)
+-- canvas: dashboard amplo rola pouco (não a pilha inteira)
+local bodyH = list.AbsoluteSize.Y
+assert(list.CanvasSize.Y.Offset < bodyH + 90,
+  "canvas amplo-baixo alto demais: " .. list.CanvasSize.Y.Offset .. " vs " .. bodyH)
+-- B11: rolar até o fim e restaurar não deixa vazio/clamp
+list.CanvasPosition = Vector2.new(0, 9999)
+tapBtn(find(gui, "Maximize"))
+assert(list.CanvasPosition.Y <= math.max(0,
+  list.CanvasSize.Y.Offset - list.AbsoluteSize.Y) + 1,
+  "CanvasPosition não clampado ao restaurar")
+print("RESPONSIVE-PHONE OK")
+"""
+
+RESPONSIVE_PC = r"""
+-- PC 1920x1008: maximizado Amplo-alto, escala cheia + grade
+local Bot = loadBot()
+runDelays()
+local gui = guiOf()
+local root = rootOf(gui)
+tapBtn(find(gui, "Maximize"))
+local w, h = sizeOf(root)
+assert(w == 1140 and h == 720, "teto novo 1140x720: " .. w .. "x" .. h)
+assert(find(gui, "Sidebar").Size.X.Offset == 216, "sidebar 216")
+assert(find(gui, "InícioTab").Size.Y.Offset == 52, "aba 52")
+assert(find(gui, "TabIcon").Size.X.Offset == 24, "ícone aba 24")
+assert(find(gui, "TitleBar").Size.Y.Offset == 54, "titlebar 54")
+assert(find(gui, "AvatarHolder").Size.X.Offset == 108, "avatar 108")
+assert(find(gui, "DisplayName").TextSize == 27, "nome 27")
+local profile = find(gui, "AvatarHolder").Parent
+assert(profile.Size.Y.Offset == 160, "perfil h160")
+-- sistema 2x3 com memória/resolução visíveis e valores reais
+assert(find(gui, "MemoryValue").Visible == true, "memória visível PC")
+assert(find(gui, "ResolutionValue").Visible == true, "resolução visível PC")
+runDelaySteps(2)
+local res = find(gui, "ResolutionValue").Text
+assert(res == "1920 × 1008", "resolução real: " .. res)
+local mem = find(gui, "MemoryValue").Text
+assert(mem ~= "—" and mem:find("MB"), "memória Lua real: " .. mem)
+-- card de rodapé da sidebar só no Amplo-alto
+assert(find(gui, "SidebarCard").Visible == true, "sidebar card PC")
+assert(find(gui, "SidebarFooter").Visible == false, "footer texto some PC")
+assert(find(gui, "SidebarCardName").Text == "Enzo Apelido", "nome sidebar card")
+-- barras FPS/PING visíveis
+local bars = findAll(gui, "StatBarTrack")
+assert(#bars == 2 and bars[1].Visible and bars[2].Visible, "barras stat")
+-- Módulos em 2 colunas: toggles lado a lado, slider linha inteira
+tapBtn(find(gui, "MódulosTab"))
+local tracks = findAll(gui, "ToggleTrack")
+local cards = {}
+for _, track in ipairs(tracks) do table.insert(cards, track.Parent) end
+assert(cards[1].Position.Y.Offset == cards[2].Position.Y.Offset,
+  "toggles 1-2 mesma linha")
+assert(cards[2].Position.X.Offset > cards[1].Position.X.Offset,
+  "toggle 2 à direita")
+assert(cards[1].Size.X.Offset < 500, "toggle meia largura: " .. cards[1].Size.X.Offset)
+assert(cards[1].Size.Y.Offset == 52, "toggle h52 Amplo-alto")
+local sliderCard = find(gui, "SliderHit").Parent
+assert(sliderCard.Size.X.Offset > cards[1].Size.X.Offset * 1.8,
+  "slider linha inteira")
+-- restaurar volta tokens normais e sidebar card some
+tapBtn(find(gui, "InícioTab"))
+tapBtn(find(gui, "Maximize"))
+assert(find(gui, "SidebarCard").Visible == false, "sidebar card some normal")
+assert(find(gui, "AvatarHolder").Size.X.Offset == 68, "avatar volta 68")
+assert(find(gui, "InícioTab").Size.Y.Offset == 40, "aba volta 40")
+print("RESPONSIVE-PC OK")
+"""
+
+MAX_BUGS = r"""
+-- B2/B5/B4/B3/B7/B8 + A12 com tweens adiados e passo a passo
+local Bot = loadBot()
+stepTasks()
+completeTweens()
+runDelays()
+local gui = guiOf()
+local root = rootOf(gui)
+local maximizeBtn = find(gui, "Maximize")
+local minimizeBtn = find(gui, "Minimize")
+local dragArea = find(gui, "DragArea")
+local handle = find(gui, "ResizeHandle")
+
+-- A12/B1: maximizar passo a passo não faz layout por frame
+_G.__listSizeSets = 0
+tapBtn(maximizeBtn)
+for i = 1, 10 do stepTweens(i / 10) end
+local setsDuring = _G.__listSizeSets
+completeTweens()
+assert(setsDuring <= 6, "layout por frame no tween: " .. setsDuring .. " sets")
+local mw, mh = sizeOf(root)
+assert(mw == 1140 and mh == 660, "max passo a passo " .. mw .. "x" .. mh)
+local list = findAll(gui, "List")[1]
+local pagesW = find(gui, "Pages").AbsoluteSize.X
+local leftGutter = pagesW / 2 - 4 - list.Size.X.Offset / 2
+assert(leftGutter >= -1, "B1: lista encostada após tween passo a passo")
+
+-- B2: toque puro na alça maximizada NÃO desmaximiza
+local tap = touch(1200, 600)
+handle.InputBegan:Fire(tap)
+touchEnd(tap)
+local w, h = sizeOf(root)
+assert(w == mw and h == mh, "B2: toque na alça desmaximizou")
+-- arrasto >6px desmaximiza e redimensiona (fora da janela de
+-- toque duplo do canto, senão vira tamanho padrão)
+sleepReal(0.4)
+local drag = touch(1200, 600)
+handle.InputBegan:Fire(drag)
+touchMove(drag, 1150, 560)
+w, h = sizeOf(root)
+assert(w < mw, "arrasto na alça deveria desmaximizar/redimensionar")
+touchEnd(drag)
+assert(sinkCount() == 0, "sink vazou B2")
+
+-- B5: minimizar durante tween de maximizar enfileira e executa
+tapBtn(maximizeBtn) -- maximizar (tween pendente)
+tapBtn(minimizeBtn) -- intenção enfileirada
+completeTweens()    -- termina maximizar, dispara minimizar
+completeTweens()    -- termina minimizar
+local _, minH = sizeOf(root)
+assert(minH <= 55, "B5: minimizar enfileirado não executou, h=" .. minH)
+tapBtn(minimizeBtn)
+completeTweens()
+local _, fullH = sizeOf(root)
+assert(fullH == 660, "voltar do minimizado maximizado h=" .. fullH)
+
+-- B5 spam: maximizar 2x durante o tween volta ao normal
+tapBtn(maximizeBtn) -- restaurar pendente
+tapBtn(maximizeBtn) -- enfileira maximizar de novo
+completeTweens()
+completeTweens()
+w, h = sizeOf(root)
+assert(w == 1140, "spam maximizar: deveria estar maximizado, w=" .. w)
+
+-- B4: esconder no meio do tween de restaurar, mostrar = geometria final
+tapBtn(maximizeBtn) -- restaurar pendente
+stepTweens(0.5)
+Bot:Toggle()        -- esconde (snap)
+completeTweens()
+Bot:Toggle()        -- mostra
+completeTweens()
+w, h = sizeOf(root)
+assert(w < 1140, "B4: mostrar restaurou tamanho intermediário/max w=" .. w)
+
+-- B3: interromper maximizar arrastando o título; esconder/mostrar
+-- não salta p/ o alvo do tween
+tapBtn(maximizeBtn) -- maximizar pendente
+stepTweens(0.4)
+local px, py = posOf(root)
+local finger = touch(px + 100, py + 20)
+dragArea.InputBegan:Fire(finger)
+touchMove(finger, px + 160, py + 60)
+touchEnd(finger)
+completeTweens()
+local ix, iy = posOf(root)
+Bot:Toggle()
+completeTweens()
+Bot:Toggle()
+completeTweens()
+local sx, sy = posOf(root)
+assert(math.abs(sx - ix) <= 1 and math.abs(sy - iy) <= 1,
+  string.format("B3: mostrar saltou %.0f,%.0f -> %.0f,%.0f", ix, iy, sx, sy))
+assert(sinkCount() == 0, "sink vazou B3")
+
+-- B8: girar durante arrasto adia; ao soltar reaplica sem salto
+local gx, gy = posOf(root)
+local f2 = touch(gx + 80, gy + 20)
+dragArea.InputBegan:Fire(f2)
+touchMove(f2, gx + 120, gy + 40)
+gui:SetAbsoluteSizeForTest(Vector2.new(684, 1280))
+touchMove(f2, gx + 140, gy + 50)
+touchEnd(f2)
+completeTweens()
+local rx, ry = posOf(root)
+local rw, rh = sizeOf(root)
+assert(rx >= -1 and ry >= -1 and rx + rw <= 685 and ry + rh <= 1281,
+  "B8: após girar+arrasto fora da tela")
+gui:SetAbsoluteSizeForTest(Vector2.new(1280, 684))
+completeTweens()
+print("MAX-BUGS OK")
+"""
+
+MAX_CYCLE = r"""
+-- Ciclo maximizar/restaurar repetido e rápido + minimizado (B13)
+local Bot = loadBot()
+runDelays()
+local gui = guiOf()
+local root = rootOf(gui)
+local maximizeBtn = find(gui, "Maximize")
+local minimizeBtn = find(gui, "Minimize")
+local x0, y0 = posOf(root)
+local w0, h0 = sizeOf(root)
+for i = 1, 6 do
+  tapBtn(maximizeBtn)
+  tapBtn(maximizeBtn)
+  local x, y = posOf(root)
+  local w, h = sizeOf(root)
+  assert(x == x0 and y == y0 and w == w0 and h == h0,
+    "ciclo " .. i .. " derivou: " .. x .. "," .. y .. " " .. w .. "x" .. h)
+end
+-- maximizar a partir do minimizado maximiza de verdade (B13)
+tapBtn(minimizeBtn)
+tapBtn(maximizeBtn)
+local w, h = sizeOf(root)
+assert(w == 936 and h == 300, "max do minimizado: " .. w .. "x" .. h)
+assert(find(gui, "Body").Visible == true, "body visível max do minimizado")
+-- restaurar volta exato
+tapBtn(maximizeBtn)
+w, h = sizeOf(root)
+assert(w == w0 and h == h0, "restaurar após max do minimizado")
+-- minimizado+maximizado: botão restaura (não só desminimiza)
+tapBtn(maximizeBtn)
+tapBtn(minimizeBtn)
+tapBtn(maximizeBtn)
+w, h = sizeOf(root)
+assert(w == w0 and h == h0,
+  "min+max botão deveria restaurar: " .. w .. "x" .. h)
+print("MAX-CYCLE OK")
+"""
+
 if __name__ == "__main__":
     # sintaxe + regressões estáticas (código executável, sem o cabeçalho)
     lua = LuaRuntime()
@@ -1920,7 +2232,7 @@ if __name__ == "__main__":
         "IgnoreGuiInset=true voltou"
     assert "local topLeft = GuiService:GetGuiInset()" in executable, \
         "GetGuiInset deveria ler o primeiro retorno"
-    assert 'Version = "v0.6.0"' in SOURCE, "versão não atualizada"
+    assert 'Version = "v0.7.0"' in SOURCE, "versão não atualizada"
     assert "MouseButton1Click" not in executable, \
         "MouseButton1Click voltou (clique deve ser Activated+guarda)"
     assert "connectTap" in executable, "connectTap sumiu"
@@ -2011,4 +2323,8 @@ if __name__ == "__main__":
                           " SafeAreaCompatibility = true,"
                           " ClipToDeviceSafeArea = true,"
                           " IgnoreGuiInset = true }"))
+    run_scenario("responsivo celular maximizado", RESPONSIVE_PHONE, 960, 324)
+    run_scenario("responsivo PC maximizado", RESPONSIVE_PC, 1920, 1008)
+    run_scenario("bugs maximizar B1-B8/A12", MAX_BUGS, defer=True)
+    run_scenario("ciclo maximizar/minimizado", MAX_CYCLE, 960, 324)
     print("TODOS OS CENÁRIOS PASSARAM")
