@@ -1,6 +1,6 @@
 # Bot — notas de Luau/executor e checklist de regressão
 
-Pesquisa de 2027-01-01 (v0.3.5). Fontes: documentação oficial do
+Pesquisa de 2027-01-01 (v0.3.5; matriz de executores e auditoria na v0.4.0). Fontes: documentação oficial do
 Roblox Creator Hub (ScreenGui, ScreenInsets, GuiService,
 on-screen UI containers) e documentação/comportamento observado de
 executores. Regras gerais também gravadas na skill
@@ -73,6 +73,94 @@ executores. Regras gerais também gravadas na skill
 - [ ] Minimizar/voltar e redimensionar: posição não se mexe
 - [ ] Girar a tela maximizado: acompanha sem colar nas bordas
 - [ ] Esconder maximizado: botão flutuante volta
+- [ ] BotUI.txt idêntico ao BotUI.lua; README/changelog atualizados
+- [ ] Push verificado lendo de volta do GitHub (versão nova presente)
+- [ ] Runtime no executor do Enzo: NOT TESTED até o print dele
+
+## Matriz de executores (snapshot 2027-01-01)
+
+Fontes: trackers WEAO/ScriptBlox consultados em 2027-01-01. sUNC é o
+percentual de funções do padrão UNC que o executor implementa — mede
+superfície de API, não qualidade de render de GUI. Status muda rápido
+(update do Roblox quebra executor); tratar como foto, não garantia.
+
+| Executor | Plataforma | sUNC | Situação no snapshot |
+|---|---|---|---|
+| Delta | Android + iOS | 100% / 98% | Ativo, key system. Provável executor mobile do Enzo — **não confirmado** |
+| Codex | Android | 94% | Desatualizado |
+| Madium / Wave / Velocity | Windows | 100% | Ativos |
+| Xeno | Windows (external, keyless) | 40% | Ativo — piso de compatibilidade PC |
+| Solara | Windows (external, keyless) | 59% | Ativo — piso de compatibilidade PC |
+| Arceus X / Fluxus / Hydrogen / Ronix / Swift | vários | — | Não confirmados / possivelmente descontinuados |
+| KRNL / Synapse X | Windows | — | Mortos (`syn.*` só aparece como alias em outros) |
+
+Incertezas: qual executor o Enzo usa no celular (Delta é inferência,
+não fato), versões exatas em uso e se os percentuais se mantêm após o
+próximo update do Roblox. Por isso a regra abaixo vale para todos.
+
+## Regras de compatibilidade (v0.4.0)
+
+- **Zero dependência de global de executor para renderizar.** O piso
+  é executor external com sUNC baixo (Xeno 40%): se a UI precisa de
+  uma global para aparecer, ela não aparece lá. Parent PlayerGui,
+  sem `gethui()`.
+- `getgenv`/`identifyexecutor` só via `pcall` + checagem de tipo.
+  `identifyexecutor` é **só diagnóstico** (print de carregamento com
+  nome/versão ou "desconhecido"); nunca bifurcar comportamento por
+  ele — semântica e retorno variam.
+- `protect_gui`/`syn.protect_gui` **não chamar**: semântica divergente
+  entre executores (em alguns move para hidden GUI que não renderiza
+  aqui, em outros é no-op ou erra).
+- `getgenv` ≠ `_G`: ambientes podem diferir entre execuções do mesmo
+  loadstring. Cleanup é por identidade (só limpa o ambiente se ele
+  ainda aponta para a própria cópia) e a gui antiga é destruída pelo
+  PlayerGui mesmo se o cleanup anterior for inalcançável.
+- `game:HttpGet` pode servir cache: o raw do GitHub pode atrasar
+  minutos após push. O loadstring atual não força bypass de cache
+  (acrescentar `, true` ao HttpGet é decisão do usuário/coordenador,
+  não mudar sem instrução). Versão no título/rodapé/toast prova qual
+  build rodou.
+- Input com **dono único**: só o `InputObject` que começou o
+  drag/resize/slider move/encerra; segundo dedo é ignorado (senão o
+  sink de câmera vaza e prende para sempre). Mouse é a exceção
+  (InputChanged vem como MouseMovement). Perder o foco
+  (`WindowFocusReleased`) encerra arrastos e solta o sink, cujo nome
+  é único por execução.
+- Animações da janela têm **dono por token de geração**: só quem
+  começou limpa `animating`; failsafe/abertura têm token próprio.
+  Girar a tela durante animação marca pendente e reaplica ao fim.
+
+## Limites conhecidos (sem runtime real não dá para provar/corrigir)
+
+- Render real em cada executor (Delta/Codex/Xeno/Solara): o mock prova
+  lógica/geometria, não o render. CanvasGroup já provou que render
+  varia; qualquer regressão visual só o print do Enzo confirma.
+- Se `getgenv` for inconsistente a ponto de o cleanup da cópia
+  anterior ser inalcançável, as conexões da cópia velha podem vazar
+  (a gui velha é destruída, mas handlers em UserInputService da cópia
+  antiga não têm como ser desconectados de fora). Mitigado por
+  guards de `closed`/identidade quando o cleanup é alcançável.
+- `Tween.Completed` ao cancelar: o código assume que cancelar dispara
+  Completed (comportamento do Roblox); se um ambiente não disparar, a
+  thread da animação cancelada fica esperando, mas o token já foi
+  invalidado e a janela não fica presa.
+- Cache do HttpGet/raw: minutos de atraso possíveis após push;
+  mitigado pela versão visível, não eliminado.
+
+## Checklist de regressão v0.4.0 (além do anterior)
+
+- [ ] `python3 tests/run_mock.py` passa (geometria 6 viewports,
+      rotação em cada estado, viewport <300px, multi-touch/dono,
+      slider decimal/validação, spam sem deriva, muitas abas,
+      Notify nil/longo, re-execução, perfis de executor, tweens
+      adiados) — inclui grep de regressão (CanvasGroup executável,
+      `IgnoreGuiInset = true`, segundo retorno do GetGuiInset)
+- [ ] Print de carregamento mostra executor detectado ou
+      "desconhecido" e a versão v0.4.0 no título/rodapé/toast
+- [ ] Dois dedos na barra de título: janela não maximiza nem prende
+      a câmera; soltar um dedo não encerra o arrasto do outro
+- [ ] Girar minimizado+maximizado e escondido: janela volta dentro
+      da tela, título clicável
 - [ ] BotUI.txt idêntico ao BotUI.lua; README/changelog atualizados
 - [ ] Push verificado lendo de volta do GitHub (versão nova presente)
 - [ ] Runtime no executor do Enzo: NOT TESTED até o print dele

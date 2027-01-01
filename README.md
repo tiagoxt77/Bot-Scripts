@@ -1,6 +1,6 @@
 # Bot
 
-Projeto de script em Lua para Roblox. Etapa atual: **UI v0.3.5**.
+Projeto de script em Lua para Roblox. Etapa atual: **UI v0.4.0**.
 
 ## Loadstring
 
@@ -15,13 +15,48 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/tiagoxt77/Bot-Scripts
 - Botões de minimizar, maximizar e fechar com ícones desenhados e animação
 - Clique duplo na barra de título alterna maximizar
 - Animações, efeitos de hover/clique e transições entre abas
-- Sidebar responsiva em janelas estreitas
+- Sidebar responsiva com rolagem em janelas estreitas e muitas abas
 - Abas: Início, Módulos, Configurações
-- Componentes: label, botão, toggle, slider e notificações (toast)
+- Componentes: label, botão, toggle, slider (passo decimal opcional)
+  e notificações (toast que não expira com a janela escondida)
+- Multi-touch seguro: só o dedo que começou o arrasto move/encerra;
+  girar a tela funciona em qualquer estado (inclusive minimizado +
+  maximizado e escondido)
 - `RightShift` ou o botão flutuante **Bot** mostra/esconde a janela
 - Reexecutar o loadstring limpa a cópia anterior
 
 ## Changelog
+
+### v0.4.0
+
+Auditoria completa de geometria, input e ciclo de vida.
+
+- **Geometria/rotação:** girar a tela funciona em todos os estados
+  (normal, minimizado, maximizado, minimizado+maximizado, escondido)
+  e durante animações (reaplicado ao fim); viewport pequeno (<300px)
+  não estoura a margem; restaurar limita pelo espaço restante; sair
+  do maximizado arrastando ancora no ponto agarrado; arrastar
+  minimizado+maximizado mantém a altura do título.
+- **Animações:** dono por token de geração (failsafe/abertura nunca
+  limpam a animação do usuário); spam mostrar/esconder não deriva a
+  janela; resize/drag durante animação assumem e cancelam o tween.
+- **Input:** dono único por dedo (segundo dedo ignorado, sink de
+  câmera não vaza), sink inclui botão direito e roda do mouse,
+  perder o foco encerra arrastos, hover não fica preso no touch,
+  toque duplo no título aceita Touch e o do canto não briga com o
+  resize nem redispara no terceiro toque.
+- **Componentes:** slider validado com passo decimal opcional
+  (`AddSlider(..., 0.1)` ou `{ Step = 0.05, Decimals = 2 }`),
+  `Set(nil)` seguro, objetos aceitam `obj.Set(v)` e `obj:Set(v)`,
+  labels quebram linha com altura dinâmica, sidebar com rolagem,
+  toasts cabem em tela pequena, não bloqueiam o resize,
+  `Notify(nil)` não erra e mensagem longa trunca com reticências.
+- **Ciclo de vida/executor:** cleanup idempotente por identidade
+  (fechar+reexecutar não apaga a cópia nova), API após fechar é
+  no-op, botão de emergência com toggle mínimo desde que a janela
+  existe, nenhuma global de executor é necessária para renderizar
+  (`getgenv`/`identifyexecutor` só via `pcall` + tipo; o segundo é
+  só diagnóstico no print de carregamento).
 
 ### v0.3.5
 

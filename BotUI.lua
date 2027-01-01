@@ -1,7 +1,42 @@
 --[[
-	Bot — UI v0.3.5
+	Bot — UI v0.4.0
 	Tema preto e branco, janela arrastável e redimensionável,
 	minimizar / maximizar / fechar, animações e transições.
+
+	v0.4.0 — auditoria completa (geometria, input, ciclo de vida):
+		- Girar a tela funciona em qualquer estado: normal, minimizado,
+		  maximizado, minimizado+maximizado e escondido; girar durante
+		  uma animação fica pendente e é reaplicado ao fim dela
+		- Viewport pequeno (<300px) não estoura mais a margem: pisos de
+		  tamanho proporcionais à tela; restaurar limita pelo espaço
+		  que resta a partir da posição salva
+		- Sair do maximizado arrastando ancora no ponto agarrado (sem
+		  pulo); arrastar minimizado+maximizado mantém a altura do título
+		- Animações com dono (token de geração): failsafe, minimizar,
+		  maximizar, mostrar/esconder, fechar e abertura nunca limpam a
+		  animação um do outro; spam mostrar/esconder não deriva a janela
+		- Input com dono único: segundo dedo no mesmo handle é ignorado
+		  (não vaza o sink de câmera), só o dedo dono move/encerra
+		  drag/resize/slider, sink inclui botão direito e roda do mouse,
+		  perder o foco da janela encerra arrastos, hover não fica preso
+		  no touch, clique/toque duplo no título aceita Touch e o toque
+		  duplo no canto cancela o resize em vez de brigar com ele
+		- Slider validado (min/max/default inválidos não quebram), passo
+		  decimal opcional, Set(nil) seguro; objetos aceitam obj.Set(v)
+		  e obj:Set(v); labels com quebra de linha e altura dinâmica
+		- Sidebar com rolagem (muitas abas alcançáveis); toasts cabem em
+		  tela pequena, não bloqueiam o resize, Notify(nil) não erra,
+		  mensagem longa trunca com reticências e toast não expira
+		  enquanto a janela está escondida
+		- Fechar + reexecutar não apaga o ambiente da cópia nova (cleanup
+		  idempotente e por identidade), threads velhas não agem após o
+		  cleanup, API após fechar é no-op, botão de emergência ganha
+		  toggle mínimo assim que a janela existe (e mostra/esconde a
+		  gui se a montagem falhar antes disso)
+		- Compatibilidade de executor: nenhuma global de executor é
+		  necessária para renderizar; getgenv/identifyexecutor só via
+		  pcall + checagem de tipo (identifyexecutor é só diagnóstico
+		  no print de carregamento, nunca muda comportamento)
 
 	v0.3.5 — maximizar corrigido de verdade (causa-raiz):
 		- Causa do título embaixo da topbar: o código lia o SEGUNDO
@@ -51,8 +86,8 @@
 		- Mudança de tela e failsafe também não puxam pra cima
 		- Redimensionar pelas bordas direita/inferior e pelo canto,
 		  tamanho mínimo menor (340x240), limite pelo espaço que
-		  resta na tela, indicador de tamanho durante o arrasto e
-		  toque duplo no canto volta ao tamanho padrão
+		  resta na tela, indicador de tamanho ao arrastar e toque
+		  duplo no canto volta ao tamanho padrão
 
 	v0.3.1 — geometria e animações refeitas (menu subia sozinho):
 		- Janela ancorada no canto superior esquerdo: minimizar,
@@ -116,13 +151,25 @@
 	Tecla RightShift: mostrar / esconder a janela.
 	Fechar (X): encerra a UI de vez.
 
-	API:
-		local tab = Bot:CreateTab("Nome")
-		tab:AddLabel("Texto")
-		tab:AddButton("Texto", function() end)
-		tab:AddToggle("Texto", false, function(state) end)
-		tab:AddSlider("Texto", 0, 100, 50, function(value) end)
-		Bot:Notify("Título", "Mensagem")
+	API (tudo aceita ":" ou "." — Bot.Notify(...) e Bot:Notify(...)
+	funcionam igual; depois de fechar, chamadas viram no-op):
+		local tab = Bot:CreateTab("Nome")        --> objeto aba (ou nil se fechado)
+		tab:AddLabel("Texto")                    --> Frame do rótulo
+		tab:AddButton("Texto", function() end)   --> TextButton "Executar"
+		local t = tab:AddToggle("Texto", false, function(state) end)
+			t.Get() / t:Get()                    --> boolean
+			t.Set(true) / t:Set(true)            --> define (2º arg true dispara callback)
+		local s = tab:AddSlider("Texto", 0, 100, 50, function(value) end)
+			s.Get() / s:Get()                    --> número atual
+			s.Set(80) / s:Set(80)                --> define (2º arg true dispara callback;
+			                                         Set(nil) é ignorado)
+			Passo decimal: 6º parâmetro opcional, número ou tabela:
+			tab:AddSlider("Texto", 0, 1, 0.5, callback, 0.1)
+			tab:AddSlider("Texto", 0, 1, 0.5, callback,
+				{ Step = 0.05, Decimals = 2 })   --> Format = function(v) end também vale
+		Bot:Notify("Título", "Mensagem")         --> toast (nil vira texto vazio)
+		Bot:Toggle()                             --> mostrar/esconder
+		Bot:Close()                              --> encerrar a UI
 ]]
 
 local Players = game:GetService("Players")
@@ -132,23 +179,71 @@ local TextService = game:GetService("TextService")
 local GuiService = game:GetService("GuiService")
 local ContextActionService = game:GetService("ContextActionService")
 
+-- Guardas de arranque: sem LocalPlayer/PlayerGui não há onde desenhar.
+-- Espera com timeout e avisa claro em vez de travar num WaitForChild
+-- sem prazo ou quebrar com erro de nil antes do botão de emergência.
 local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
+if not player then
+	for _ = 1, 50 do
+		task.wait(0.2)
+		player = Players.LocalPlayer
+		if player then
+			break
+		end
+	end
+end
+if not player then
+	warn("[Bot] LocalPlayer não apareceu em 10s; UI não carregada.")
+	return nil
+end
+local playerGui = nil
+pcall(function()
+	playerGui = player:WaitForChild("PlayerGui", 10)
+end)
+if not playerGui then
+	pcall(function()
+		playerGui = player:FindFirstChild("PlayerGui")
+	end)
+end
+if not playerGui then
+	warn("[Bot] PlayerGui não apareceu em 10s; UI não carregada.")
+	return nil
+end
 
--- Ambiente global (executor ou _G) para limpar cópias anteriores
+-- Ambiente global (executor ou _G) para limpar cópias anteriores.
+-- Qualquer global de executor entra só via pcall + checagem de tipo:
+-- executor sem getgenv (ou com getgenv que erra) cai para _G e a UI
+-- renderiza igual — nenhuma global de executor é necessária.
 local env = _G
 pcall(function()
-	if getgenv then
+	if type(getgenv) == "function" then
 		local candidate = getgenv()
 		if type(candidate) == "table" then
 			env = candidate
 		end
 	end
 end)
-if env.__BotUICleanup then
+-- Identidade desta execução: cleanup/threads só mexem no ambiente se
+-- ele ainda apontar para ESTA cópia (fechar+reexecutar não apaga a nova).
+local instanceId = {}
+if type(env.__BotUICleanup) == "function" then
 	pcall(env.__BotUICleanup)
-	env.__BotUICleanup = nil
 end
+
+-- Diagnóstico único: identifyexecutor só para o print, nunca para
+-- bifurcar comportamento (semântica varia entre executores).
+local executorName = "desconhecido"
+pcall(function()
+	if type(identifyexecutor) == "function" then
+		local name, version = identifyexecutor()
+		if type(name) == "string" and name ~= "" then
+			executorName = name
+			if type(version) == "string" and version ~= "" then
+				executorName = executorName .. " " .. version
+			end
+		end
+	end
+end)
 
 ----------------------------------------------------------------------
 -- Configuração e tema
@@ -156,14 +251,13 @@ end
 
 local CONFIG = {
 	Name = "Bot",
-	Version = "v0.3.5",
+	Version = "v0.4.0",
 	Width = 560,
 	Height = 360,
 	MinWidth = 340,
 	MinHeight = 240,
 	TitleBarHeight = 42,
-	SidebarWidth = 132,
-	SidebarWidthSmall = 124,
+	SidebarWidthMin = 124,
 	SidebarWidthMax = 176,
 	MaxContentWidth = 640,
 	MaximizeMargin = 12,
@@ -187,11 +281,43 @@ local THEME = {
 local animSpeed = 1 -- multiplicador de duração (ajustável em Configurações)
 local shadowEnabled = true
 
+local state = {
+	minimized = false,
+	maximized = false,
+	visible = true,
+	closed = false,
+	animating = false,
+	savedPosition = nil,
+	savedSize = nil,
+	hiddenPosition = nil,
+	logicalPosition = nil, -- posição-alvo lógica (sem o offset de animação)
+	restoredHeight = CONFIG.Height,
+}
+local cleaned = false
+
+local function alive()
+	if state.closed or cleaned then
+		return false
+	end
+	-- Outra cópia assumiu o ambiente: threads desta não agem mais.
+	if env.__BotUIOwner ~= nil and env.__BotUIOwner ~= instanceId then
+		return false
+	end
+	return true
+end
+
 ----------------------------------------------------------------------
 -- Tweens com cancelamento (animações nunca brigam pela mesma propriedade)
 ----------------------------------------------------------------------
 
 local activeTweens = {} -- [objeto] = { [propriedade] = Tween }
+
+local function pruneTweens(object)
+	local perObject = activeTweens[object]
+	if perObject and next(perObject) == nil then
+		activeTweens[object] = nil
+	end
+end
 
 local function cancelTweens(object, properties)
 	local perObject = activeTweens[object]
@@ -210,6 +336,17 @@ local function cancelTweens(object, properties)
 			t:Cancel()
 			perObject[property] = nil
 		end
+	end
+	pruneTweens(object)
+end
+
+local function cancelAllTweens()
+	local objects = {}
+	for object in pairs(activeTweens) do
+		table.insert(objects, object)
+	end
+	for _, object in ipairs(objects) do
+		cancelTweens(object)
 	end
 end
 
@@ -239,6 +376,7 @@ local function tween(object, duration, properties, style, direction)
 					perObject[property] = nil
 				end
 			end
+			pruneTweens(object)
 		end
 	end)
 	t:Play()
@@ -246,13 +384,77 @@ local function tween(object, duration, properties, style, direction)
 end
 
 ----------------------------------------------------------------------
--- Helpers de construção
+-- Dono da animação da janela (token de geração)
+-- Quem começa uma animação recebe um token; só o dono limpa
+-- state.animating. Failsafe/abertura têm token próprio e nunca
+-- limpam a animação do usuário.
+----------------------------------------------------------------------
+
+local animCounter = 0
+local animOwner = nil
+local openingToken = nil
+local openingPending = false
+local pendingViewport = false
+local revalidateViewport -- definido na seção de geometria
+
+local function beginAnim()
+	animCounter = animCounter + 1
+	animOwner = animCounter
+	state.animating = true
+	return animCounter
+end
+
+local function endAnim(token)
+	if animOwner ~= token then
+		return false
+	end
+	animOwner = nil
+	state.animating = false
+	if pendingViewport then
+		pendingViewport = false
+		if revalidateViewport and alive() then
+			revalidateViewport()
+		end
+	end
+	return true
+end
+
+-- Assume a janela na hora (drag/resize/mostrar/fechar): invalida o
+-- token de quem estava animando e cancela o tween da janela.
+local root -- atribuído na montagem
+local function supersedeAnim()
+	animCounter = animCounter + 1
+	animOwner = nil
+	state.animating = false
+	openingPending = false
+	if root then
+		cancelTweens(root)
+	end
+end
+
+local function waitAnim(t, token)
+	if t then
+		t.Completed:Wait()
+	end
+	return animOwner == token and alive()
+end
+
+----------------------------------------------------------------------
+-- Conexões, sink de input e hover
 ----------------------------------------------------------------------
 
 local connections = {}
 
+local function connect(signal, fn)
+	local c = signal:Connect(fn)
+	table.insert(connections, c)
+	return c
+end
+
 -- Enquanto arrasta janela/slider, o jogo não recebe o toque/mouse
--- (sem isso a câmera gira junto no celular e no PC)
+-- (sem isso a câmera gira junto no celular e no PC). Nome único por
+-- execução para não colidir com outra cópia/script.
+local sinkName = "BotInputSink_" .. tostring(instanceId):gsub("[^%w]", "")
 local sinkCount = 0
 local function sinkGameInput(on)
 	if on then
@@ -260,7 +462,7 @@ local function sinkGameInput(on)
 		if sinkCount == 1 then
 			pcall(function()
 				ContextActionService:BindActionAtPriority(
-					"BotInputSink",
+					sinkName,
 					function()
 						return Enum.ContextActionResult.Sink
 					end,
@@ -268,7 +470,9 @@ local function sinkGameInput(on)
 					Enum.ContextActionPriority.High.Value,
 					Enum.UserInputType.Touch,
 					Enum.UserInputType.MouseMovement,
-					Enum.UserInputType.MouseButton1
+					Enum.UserInputType.MouseButton1,
+					Enum.UserInputType.MouseButton2,
+					Enum.UserInputType.MouseWheel
 				)
 			end)
 		end
@@ -276,17 +480,61 @@ local function sinkGameInput(on)
 		sinkCount = math.max(sinkCount - 1, 0)
 		if sinkCount == 0 then
 			pcall(function()
-				ContextActionService:UnbindAction("BotInputSink")
+				ContextActionService:UnbindAction(sinkName)
 			end)
 		end
 	end
 end
 
-local function connect(signal, fn)
-	local c = signal:Connect(fn)
-	table.insert(connections, c)
-	return c
+local function resetSink()
+	sinkCount = 0
+	pcall(function()
+		ContextActionService:UnbindAction(sinkName)
+	end)
 end
+
+-- Dono único de input: só um drag/resize/slider por vez, e só o dedo
+-- (InputObject) que começou move/encerra. Segundo dedo é ignorado —
+-- sem isso o sink vazava e a câmera ficava presa para sempre.
+local inputOwner = nil
+local dragEnders = {} -- conjunto de funções que encerram arrastos ativos
+
+local function endAllDrags()
+	local enders = {}
+	for fn in pairs(dragEnders) do
+		table.insert(enders, fn)
+	end
+	for _, fn in ipairs(enders) do
+		pcall(fn)
+	end
+	inputOwner = nil
+	resetSink()
+end
+
+-- Hover/escala presos no touch: reset registrados, chamados ao
+-- esconder, trocar de aba e perder o foco.
+local hoverResets = {}
+local function registerHoverReset(fn)
+	table.insert(hoverResets, fn)
+end
+local function resetHover()
+	for _, fn in ipairs(hoverResets) do
+		pcall(fn)
+	end
+end
+
+-- Perder o foco da janela (alt-tab, notificação) encerra arrastos:
+-- sem isso o InputEnded nunca chega e o drag/sink ficam presos.
+pcall(function()
+	connect(UserInputService.WindowFocusReleased, function()
+		endAllDrags()
+		resetHover()
+	end)
+end)
+
+----------------------------------------------------------------------
+-- Helpers de construção
+----------------------------------------------------------------------
 
 local function create(className, properties, parent)
 	local obj = Instance.new(className)
@@ -373,6 +621,13 @@ local function addButtonEffects(button, opts)
 	connect(button.MouseButton1Up, function()
 		tween(scale, 0.15, { Scale = 1 })
 	end)
+	registerHoverReset(function()
+		if hovering then
+			hovering = false
+			apply()
+		end
+		tween(scale, 0.15, { Scale = 1 })
+	end)
 end
 
 local function addPressScale(button)
@@ -384,6 +639,9 @@ local function addPressScale(button)
 		tween(scale, 0.15, { Scale = 1 })
 	end)
 	connect(button.MouseLeave, function()
+		tween(scale, 0.15, { Scale = 1 })
+	end)
+	registerHoverReset(function()
 		tween(scale, 0.15, { Scale = 1 })
 	end)
 end
@@ -459,8 +717,8 @@ end
 -- Janela
 ----------------------------------------------------------------------
 
-local guiParent = playerGui
-
+-- Mesmo se o getgenv da cópia anterior era outro ambiente (inconsistente
+-- entre execuções), a gui antiga sai da tela.
 local old = playerGui:FindFirstChild("BotUI")
 if old then
 	old:Destroy()
@@ -471,7 +729,7 @@ local gui = create("ScreenGui", {
 	ResetOnSpawn = false,
 	DisplayOrder = 10,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-}, guiParent)
+}, playerGui)
 -- Área segura do Roblox (CoreUISafeInsets, o padrão): a ScreenGui já
 -- nasce abaixo da topbar e fora do notch. IgnoreGuiInset=true fazia o
 -- contrário (DeviceSafeInsets: embaixo da topbar) e obrigava a somar o
@@ -491,7 +749,20 @@ pcall(function()
 	gui.ClipToDeviceSafeArea = false
 end)
 gui.Enabled = true
-print("[Bot] Carregando UI " .. CONFIG.Version)
+print(string.format("[Bot] Carregando UI %s | executor: %s",
+	CONFIG.Version, executorName))
+
+-- Toggle mínimo, disponível assim que a janela existe; a versão
+-- completa (animação) substitui depois. O botão de emergência nunca
+-- fica morto: sem janela, ele mostra/esconde a própria gui.
+local toggleWindow = nil
+local ownToggle = nil
+local function publishToggle(fn)
+	toggleWindow = fn
+	ownToggle = fn
+	env.__BotUIOwner = instanceId
+	env.__BotToggle = fn
+end
 
 -- Botão de emergência: nasce antes da janela, então mesmo se a
 -- montagem falhar no meio ele fica na tela para mostrar/esconder.
@@ -515,8 +786,13 @@ local emergencyButton = create("TextButton", {
 corner(emergencyButton, 15)
 stroke(emergencyButton, 0.75)
 emergencyButton.MouseButton1Click:Connect(function()
-	if env.__BotToggle then
-		env.__BotToggle()
+	if toggleWindow then
+		toggleWindow()
+	elseif root then
+		root.Visible = not root.Visible
+		state.visible = root.Visible
+	else
+		gui.Enabled = not gui.Enabled
 	end
 end)
 
@@ -537,28 +813,40 @@ end
 
 local viewport = viewportSize()
 
+-- Pisos proporcionais: em viewport <224px o piso fixo de 200 quebrava
+-- a margem; aqui o tamanho nunca passa do espaço disponível.
 local function computeWindowSize(vp)
 	local smallScreen = vp.X < 760 or vp.Y < 460
 	local maxWidth = smallScreen and 500 or CONFIG.Width
 	local maxHeight = smallScreen and 320 or CONFIG.Height
 	return Vector2.new(
-		math.clamp(math.min(maxWidth, vp.X - 16), 200, maxWidth),
-		math.clamp(math.min(maxHeight, vp.Y - 16), 200, maxHeight)
+		math.max(math.min(maxWidth, vp.X - 16), math.min(120, vp.X)),
+		math.max(math.min(maxHeight, vp.Y - 16), math.min(120, vp.Y))
 	)
 end
 
 -- Altura da topbar DENTRO das coordenadas desta ScreenGui.
 -- Com CoreUISafeInsets a origem já fica abaixo da topbar: inset = 0.
--- Se algum ambiente forçar IgnoreGuiInset, lê o PRIMEIRO retorno do
+-- Se algum ambiente forçar IgnoreGuiInset (ou ScreenInsets virar
+-- DeviceSafeInsets/Fullscreen), lê o PRIMEIRO retorno do
 -- GetGuiInset() (top-left; o segundo é o bottom-right, ~0 — ler o
 -- segundo foi o bug da v0.3.4). Lido na hora do uso, nunca cacheado:
 -- girar o celular ou a topbar mudar invalida qualquer valor guardado.
 local function topInset()
-	local ignoring = false
+	local underTopBar = false
 	pcall(function()
-		ignoring = gui.IgnoreGuiInset == true
+		if gui.IgnoreGuiInset == true then
+			underTopBar = true
+		end
 	end)
-	if not ignoring then
+	pcall(function()
+		local insets = gui.ScreenInsets
+		if insets == Enum.ScreenInsets.DeviceSafeInsets
+			or insets == Enum.ScreenInsets.Fullscreen then
+			underTopBar = true
+		end
+	end)
+	if not underTopBar then
 		return 0
 	end
 	local insetY = 36
@@ -573,8 +861,9 @@ end
 
 local startSize = computeWindowSize(viewport)
 local startWidth, startHeight = startSize.X, startSize.Y
+state.restoredHeight = startHeight
 
-local root = create("Frame", {
+root = create("Frame", {
 	Name = "Root",
 	AnchorPoint = Vector2.new(0, 0),
 	Position = UDim2.fromOffset(
@@ -587,6 +876,17 @@ local root = create("Frame", {
 	Active = false,
 	Visible = true,
 }, gui)
+state.logicalPosition = Vector2.new(root.Position.X.Offset, root.Position.Y.Offset)
+
+-- Toggle mínimo já: se o resto da montagem falhar, o botão de
+-- emergência mostra/esconde a janela de verdade.
+publishToggle(function()
+	if state.closed then
+		return
+	end
+	state.visible = not state.visible
+	root.Visible = state.visible
+end)
 
 -- Sombra em camadas: queda suave em vez de um retângulo duro
 local shadowHolder = create("Frame", {
@@ -771,11 +1071,17 @@ local divider = create("Frame", {
 }, window)
 
 ----------------------------------------------------------------------
--- Corpo: sidebar + páginas
+-- Corpo: sidebar (com rolagem) + páginas
 ----------------------------------------------------------------------
 
-local sidebarWidth = (viewport.X < 760 or viewport.Y < 460)
-	and CONFIG.SidebarWidthSmall or CONFIG.SidebarWidth
+local function sidebarWidthFor(windowWidth)
+	-- Fonte única: proporcional à janela, piso que encolhe em janela
+	-- estreita para não roubar o conteúdo inteiro.
+	local floorWidth = math.min(CONFIG.SidebarWidthMin,
+		math.max(72, math.floor(windowWidth * 0.38)))
+	return math.clamp(math.floor(windowWidth * 0.2), floorWidth,
+		CONFIG.SidebarWidthMax)
+end
 
 local body = create("Frame", {
 	Name = "Body",
@@ -788,23 +1094,31 @@ local body = create("Frame", {
 	ZIndex = 2,
 }, window)
 
+local initialSidebarWidth = sidebarWidthFor(startWidth)
 local sidebar = create("Frame", {
 	Name = "Sidebar",
-	Size = UDim2.new(0, sidebarWidth, 1, 0),
+	Size = UDim2.new(0, initialSidebarWidth, 1, 0),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	ZIndex = 2,
 }, body)
 
-local sidebarList = create("Frame", {
+-- ScrollingFrame: com muitas abas, as de baixo continuam alcançáveis.
+local sidebarList = create("ScrollingFrame", {
 	Name = "SidebarList",
 	Size = UDim2.new(1, 0, 1, -34),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
+	ScrollBarThickness = 3,
+	ScrollBarImageColor3 = THEME.SurfaceActive,
+	ScrollBarImageTransparency = 0.55,
+	ScrollingDirection = Enum.ScrollingDirection.Y,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	Active = true,
 	ZIndex = 2,
 }, sidebar)
 padding(sidebarList, 10)
-create("UIListLayout", {
+local sidebarLayout = create("UIListLayout", {
 	Padding = UDim.new(0, 6),
 	SortOrder = Enum.SortOrder.LayoutOrder,
 }, sidebarList)
@@ -826,8 +1140,8 @@ create("TextLabel", {
 
 local pagesHolder = create("Frame", {
 	Name = "Pages",
-	Position = UDim2.fromOffset(sidebarWidth, 0),
-	Size = UDim2.new(1, -sidebarWidth, 1, 0),
+	Position = UDim2.fromOffset(initialSidebarWidth, 0),
+	Size = UDim2.new(1, -initialSidebarWidth, 1, 0),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	ClipsDescendants = true,
@@ -852,7 +1166,7 @@ local watermark = create("TextLabel", {
 	ZIndex = 1,
 }, pagesHolder)
 
--- Alça de redimensionar: pontinhos desenhados, área de toque maior
+-- Alças de redimensionar: botões de verdade, área de toque maior
 local resizeHandle = create("TextButton", {
 	Name = "ResizeHandle",
 	AnchorPoint = Vector2.new(1, 1),
@@ -923,25 +1237,15 @@ for row = 0, 2 do
 end
 
 ----------------------------------------------------------------------
--- Estado da janela
+-- Geometria e estado da janela
+-- Sempre pelo canto superior esquerdo: minimizar, restaurar e
+-- redimensionar mudam só o tamanho, nunca a posição sozinhos.
 ----------------------------------------------------------------------
 
 local updateFloatButton -- atribuído quando o botão flutuante é criado
+local toastHolder -- declarado aqui, criado na seção de toasts
+local layoutToasts -- idem
 
-local state = {
-	minimized = false,
-	maximized = false,
-	visible = true,
-	closed = false,
-	animating = true, -- durante a animação de abertura
-	savedPosition = nil,
-	savedSize = nil,
-	hiddenPosition = nil,
-	restoredHeight = startHeight,
-}
-
--- Geometria sempre pelo canto superior esquerdo: minimizar,
--- restaurar e redimensionar mudam só o tamanho, nunca a posição.
 local function rootPos()
 	return Vector2.new(root.Position.X.Offset, root.Position.Y.Offset)
 end
@@ -954,25 +1258,34 @@ local function setRootPos(pos)
 	root.Position = UDim2.fromOffset(pos.X, pos.Y)
 end
 
+local function setLogicalPos(pos)
+	state.logicalPosition = pos
+	setRootPos(pos)
+end
+
 local function clampPos(pos, size)
 	local vp = viewportSize()
-	local minX = -(size.X - 90)
+	local grabX = math.min(90, size.X)
+	local minX = -(size.X - grabX)
+	local top = topInset()
 	return Vector2.new(
-		math.clamp(pos.X, minX, math.max(minX, vp.X - 90)),
-		math.clamp(pos.Y, topInset(), math.max(topInset(), vp.Y - CONFIG.TitleBarHeight))
+		math.clamp(pos.X, minX, math.max(minX, vp.X - grabX)),
+		math.clamp(pos.Y, top, math.max(top, vp.Y - CONFIG.TitleBarHeight))
 	)
 end
 
--- Como clampPos, mas também garante a janela inteira na tela
-local function fitPos(pos, size)
+-- Como clampPos, mas mantém a janela inteira na tela quando ela cabe
+-- (rotação/mostrar): clampPos sozinho só garante um pedaço agarrável.
+local function fitClampPos(pos, size)
 	local vp = viewportSize()
-	local fitted = clampPos(pos, size)
-	local x, y = fitted.X, fitted.Y
+	local clamped = clampPos(pos, size)
+	local x, y = clamped.X, clamped.Y
 	if size.X <= vp.X - 16 then
 		x = math.clamp(x, 8, vp.X - size.X - 8)
 	end
 	if size.Y <= vp.Y - topInset() - 16 then
-		y = math.clamp(y, topInset() + 8, math.max(topInset() + 8, vp.Y - size.Y - 8))
+		y = math.clamp(y, topInset() + 8,
+			math.max(topInset() + 8, vp.Y - size.Y - 8))
 	end
 	return Vector2.new(x, y)
 end
@@ -991,13 +1304,119 @@ local function updateChrome()
 	resizeEdgeRight.Visible = canResize
 	resizeEdgeBottom.Visible = canResize
 	divider.Visible = not state.minimized
+	body.Visible = not state.minimized
+end
+
+-- Único lugar que liga/desliga o maximizado (ícone, flutuante, chrome).
+local function setMaximized(value)
+	state.maximized = value
+	setMaximizeIcon(value and "restore" or "maximize")
+	if updateFloatButton then
+		updateFloatButton()
+	end
+	updateChrome()
+end
+
+-- Geometria do maximizado: margem em volta, teto de tamanho e
+-- centralizado no espaço útil (abaixo da topbar). Nunca fullscreen
+-- colado nas bordas; piso proporcional em viewport pequeno.
+local function maximizedGeometry(vp)
+	local margin = CONFIG.MaximizeMargin
+	local top = topInset() + margin
+	local availWidth = math.max(vp.X - margin * 2, math.min(120, vp.X))
+	local availHeight = math.max(vp.Y - top - margin, math.min(120, vp.Y))
+	local width = math.min(availWidth, CONFIG.MaxWindowWidth)
+	local height = math.min(availHeight, CONFIG.MaxWindowHeight)
+	local pos = Vector2.new(
+		(vp.X - width) / 2,
+		top + math.max(0, (availHeight - height) / 2)
+	)
+	return pos, Vector2.new(width, height)
+end
+
+-- Restaurar: posição/tamanho salvos, limitados pelo espaço que resta
+-- a partir da posição (só diverge do exato se a tela encolheu).
+local function restoredGeometry()
+	local vp = viewportSize()
+	local savedSize = state.savedSize or computeWindowSize(vp)
+	local savedPos = state.savedPosition or centeredPos(savedSize)
+	local pos = clampPos(savedPos, savedSize)
+	local maxWidth = math.max(32, vp.X - math.max(pos.X, 0) - 8)
+	local maxHeight = math.max(32, vp.Y - math.max(pos.Y, 0) - 8)
+	local size = Vector2.new(
+		math.min(savedSize.X, maxWidth),
+		state.minimized and (CONFIG.TitleBarHeight + 1)
+			or math.min(savedSize.Y, maxHeight)
+	)
+	if state.minimized then
+		state.restoredHeight = math.min(savedSize.Y, maxHeight)
+	end
+	return pos, size
+end
+
+-- Tela mudou (girar/redimensionar): reaplica a geometria do estado
+-- atual — inclusive minimizado+maximizado e escondido. Durante uma
+-- animação, marca pendente e reaplica ao fim dela (endAnim).
+revalidateViewport = function()
+	if not alive() then
+		return
+	end
+	if state.animating then
+		pendingViewport = true
+		return
+	end
+	local vp = viewportSize()
+	if layoutToasts then
+		layoutToasts()
+	end
+	if state.maximized then
+		local pos, size = maximizedGeometry(vp)
+		state.restoredHeight = size.Y
+		local height = state.minimized and (CONFIG.TitleBarHeight + 1) or size.Y
+		root.Size = UDim2.fromOffset(size.X, height)
+		setLogicalPos(pos)
+		if not state.visible then
+			state.hiddenPosition = pos
+		end
+	else
+		local size = rootSize()
+		local fitted = Vector2.new(
+			math.max(math.min(size.X, vp.X - 16), math.min(120, vp.X)),
+			state.minimized and size.Y
+				or math.max(math.min(size.Y, vp.Y - 16), math.min(120, vp.Y))
+		)
+		if fitted ~= size then
+			root.Size = UDim2.fromOffset(fitted.X, fitted.Y)
+		end
+		if not state.visible then
+			-- Escondido girando: a posição guardada não pode ficar
+			-- obsoleta fora da tela nova.
+			local hidden = fitClampPos(state.hiddenPosition or state.logicalPosition
+				or rootPos(), fitted)
+			state.hiddenPosition = hidden
+			setLogicalPos(hidden)
+		else
+			setLogicalPos(fitClampPos(state.logicalPosition or rootPos(), fitted))
+		end
+	end
+	updateChrome()
+	if updateFloatButton then
+		updateFloatButton()
+	end
 end
 
 local function minimize()
-	if state.animating or state.closed then
+	if state.closed then
 		return
 	end
-	state.animating = true
+	if state.animating then
+		if animOwner == openingToken then
+			supersedeAnim()
+		else
+			return
+		end
+	end
+	local token = beginAnim()
 	local size = rootSize()
 	local vp = viewportSize()
 
@@ -1009,167 +1428,178 @@ local function minimize()
 		local t = tween(root, 0.32, {
 			Size = UDim2.fromOffset(size.X, CONFIG.TitleBarHeight + 1),
 		})
-		if t then
-			t.Completed:Wait()
-		end
-		body.Visible = false
+		waitAnim(t, token)
 	else
 		state.minimized = false
 		setMinimizeIcon("minimize")
 		body.Visible = true
 		updateChrome()
-		local targetHeight = math.min(state.restoredHeight, vp.Y - 16)
+		local _, maxSize = maximizedGeometry(vp)
+		local targetHeight = state.maximized
+			and maxSize.Y
+			or math.min(state.restoredHeight,
+				math.max(vp.Y - math.max(rootPos().Y, 0) - 8, math.min(120, vp.Y)))
 		local t = tween(root, 0.36, {
 			Size = UDim2.fromOffset(size.X, targetHeight),
 		})
-		if t then
-			t.Completed:Wait()
-		end
+		waitAnim(t, token)
 	end
 
-	updateChrome()
-	state.animating = false
-end
-
--- Geometria do maximizado: margem em volta, teto de tamanho e
--- centralizado no espaço útil (abaixo da topbar). Nunca fullscreen
--- colado nas bordas.
-local function maximizedGeometry(vp)
-	local margin = CONFIG.MaximizeMargin
-	local top = topInset() + margin
-	local availWidth = math.max(vp.X - margin * 2, 200)
-	local availHeight = math.max(vp.Y - top - margin, 200)
-	local width = math.min(availWidth, CONFIG.MaxWindowWidth)
-	local height = math.min(availHeight, CONFIG.MaxWindowHeight)
-	local pos = Vector2.new(
-		(vp.X - width) / 2,
-		top + math.max(0, (availHeight - height) / 2)
-	)
-	return pos, Vector2.new(width, height)
+	if animOwner == token then
+		updateChrome()
+	end
+	endAnim(token)
 end
 
 local function maximize()
-	if state.animating or state.closed then
+	if state.closed then
 		return
 	end
 	if state.minimized then
+		-- Maximizar minimizado = voltar do minimizado (mantém o estado
+		-- maximizado/normal que já estava).
 		minimize()
 		return
 	end
-	state.animating = true
-	local vp = viewportSize()
-
-	if not state.maximized then
-		state.savedPosition = rootPos()
-		state.savedSize = rootSize()
-		state.maximized = true
-		setMaximizeIcon("restore")
-		if updateFloatButton then
-			updateFloatButton()
+	if state.animating then
+		if animOwner == openingToken then
+			supersedeAnim()
+		else
+			return
 		end
-		local pos, size = maximizedGeometry(vp)
-		tween(root, 0.38, {
-			Position = UDim2.fromOffset(pos.X, pos.Y),
-			Size = UDim2.fromOffset(size.X, size.Y),
-		})
-	else
-		state.maximized = false
-		setMaximizeIcon("maximize")
-		if updateFloatButton then
-			updateFloatButton()
-		end
-		local size = Vector2.new(
-			math.min(state.savedSize.X, vp.X - 16),
-			math.min(state.savedSize.Y, vp.Y - 16)
-		)
-		-- clampPos (não fitPos): restaurar volta EXATAMENTE à posição
-		-- anterior, mesmo se ela estava parcialmente fora da tela
-		local pos = clampPos(state.savedPosition, size)
-		tween(root, 0.38, {
-			Position = UDim2.fromOffset(pos.X, pos.Y),
-			Size = UDim2.fromOffset(size.X, size.Y),
-		})
 	end
-
-	updateChrome()
-	task.wait(0.38 * animSpeed)
-	state.animating = false
+	local token = beginAnim()
+	local vp = viewportSize()
+	local pos, size
+	if not state.maximized then
+		state.savedPosition = state.logicalPosition or rootPos()
+		state.savedSize = rootSize()
+		setMaximized(true)
+		pos, size = maximizedGeometry(vp)
+	else
+		setMaximized(false)
+		pos, size = restoredGeometry()
+	end
+	state.logicalPosition = pos
+	local t = tween(root, 0.38, {
+		Position = UDim2.fromOffset(pos.X, pos.Y),
+		Size = UDim2.fromOffset(size.X, size.Y),
+	})
+	waitAnim(t, token)
+	if animOwner == token then
+		updateChrome()
+	end
+	endAnim(token)
 end
 
-local function cleanup()
+-- Cleanup idempotente e por identidade: só limpa o ambiente se ele
+-- ainda apontar para esta cópia; chamar de novo é no-op.
+local cleanup
+cleanup = function()
+	if cleaned then
+		return
+	end
+	cleaned = true
+	state.closed = true
+	supersedeAnim()
+	endAllDrags()
+	cancelAllTweens()
 	for _, c in ipairs(connections) do
-		c:Disconnect()
+		pcall(function()
+			c:Disconnect()
+		end)
 	end
 	for i = #connections, 1, -1 do
 		connections[i] = nil
 	end
-	sinkCount = 0
-	pcall(function()
-		ContextActionService:UnbindAction("BotInputSink")
-	end)
-	if env.__BotUICleanup then
+	resetSink()
+	if env.__BotUICleanup == cleanup then
 		env.__BotUICleanup = nil
 	end
-	env.__BotToggle = nil
+	if env.__BotToggle == ownToggle then
+		env.__BotToggle = nil
+	end
+	if env.__BotUIOwner == instanceId then
+		env.__BotUIOwner = nil
+	end
 	gui:Destroy()
 end
 env.__BotUICleanup = cleanup
+env.__BotUIOwner = instanceId
 
 local function close()
 	if state.closed then
 		return
 	end
 	state.closed = true
-	cancelTweens(root)
+	supersedeAnim()
+	local token = beginAnim()
 	fadeShadow(0, 0.25)
-	local pos = rootPos()
+	local pos = state.logicalPosition or rootPos()
 	local t = tween(root, 0.25, {
 		Position = UDim2.fromOffset(pos.X, pos.Y + 16),
 	}, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 	if t then
 		t.Completed:Wait()
 	end
+	endAnim(token)
 	cleanup()
 end
 
-local toastHolder -- declarado aqui, criado na seção de toasts
-
+-- Mostrar/esconder pela posição-alvo lógica: spam de toggle não
+-- deriva +12px por ciclo, e interromper a animação não perde o alvo.
 local function setVisible(visible)
 	if state.closed or state.visible == visible then
 		return
 	end
+	supersedeAnim()
+	local token = beginAnim()
 	state.visible = visible
 	if updateFloatButton then
 		updateFloatButton()
 	end
 	if visible then
+		local target = fitClampPos(state.hiddenPosition
+			or state.logicalPosition or rootPos(), rootSize())
+		if state.maximized then
+			target = maximizedGeometry(viewportSize())
+		end
+		state.hiddenPosition = target
+		state.logicalPosition = target
 		root.Visible = true
-		toastHolder.Visible = true
-		local pos = state.hiddenPosition or rootPos()
-		setRootPos(pos + Vector2.new(0, 12))
+		if toastHolder then
+			toastHolder.Visible = true
+		end
+		setRootPos(target + Vector2.new(0, 12))
 		setShadowInstant(0)
 		if shadowEnabled then
 			fadeShadow(1, 0.3)
 		end
-		tween(root, 0.3, {
-			Position = UDim2.fromOffset(pos.X, pos.Y),
+		local t = tween(root, 0.3, {
+			Position = UDim2.fromOffset(target.X, target.Y),
 		})
-	else
-		state.hiddenPosition = rootPos()
-		fadeShadow(0, 0.22)
-		local pos = state.hiddenPosition
-		local t = tween(root, 0.22, {
-			Position = UDim2.fromOffset(pos.X, pos.Y + 12),
-		}, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-		if t then
-			t.Completed:Wait()
+		waitAnim(t, token)
+		if animOwner == token then
+			setRootPos(target)
 		end
-		if not state.visible and not state.closed then
+	else
+		resetHover()
+		local target = state.logicalPosition or rootPos()
+		state.hiddenPosition = target
+		fadeShadow(0, 0.22)
+		local t = tween(root, 0.22, {
+			Position = UDim2.fromOffset(target.X, target.Y + 12),
+		}, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+		waitAnim(t, token)
+		if animOwner == token and not state.visible and not state.closed then
 			root.Visible = false
-			toastHolder.Visible = false
-			setRootPos(state.hiddenPosition)
+			if toastHolder then
+				toastHolder.Visible = false
+			end
+			setRootPos(target)
 		end
 	end
+	endAnim(token)
 end
 
 connect(minimizeButton.MouseButton1Click, function()
@@ -1181,13 +1611,19 @@ end)
 connect(closeButton.MouseButton1Click, function()
 	task.spawn(close)
 end)
-local lastTitleClick = 0
+
+local lastTitleClick = -10
 connect(dragArea.InputBegan, function(input)
-	-- Clique duplo na barra de título alterna maximizar
-	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+	-- Clique/toque duplo na barra de título alterna maximizar.
+	-- Com um arrasto já ativo, isto é um segundo dedo: não conta.
+	if inputOwner then
+		return
+	end
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
 		local now = os.clock()
 		if now - lastTitleClick < 0.35 then
-			lastTitleClick = 0
+			lastTitleClick = -10
 			task.spawn(maximize)
 		else
 			lastTitleClick = now
@@ -1240,176 +1676,265 @@ updateFloatButton = function()
 	floatButton.Visible = (not state.maximized) or (not state.visible)
 end
 updateFloatButton()
-env.__BotToggle = function()
+publishToggle(function()
 	task.spawn(setVisible, not state.visible)
-end
+end)
 emergencyButton:Destroy()
 
--- Tela mudou de tamanho: maximizado acompanha, janela comum não some
 connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function()
-	if state.closed then
-		return
-	end
-	local vp = viewportSize()
-	if state.maximized and not state.minimized then
-		-- Mesmo durante a animação de maximizar: cancela o tween e
-		-- aplica a geometria nova, senão o tween termina no tamanho
-		-- da tela antiga (ex.: girar o celular maximizado)
-		cancelTweens(root)
-		local pos, size = maximizedGeometry(vp)
-		root.Position = UDim2.fromOffset(pos.X, pos.Y)
-		root.Size = UDim2.fromOffset(size.X, size.Y)
-		state.animating = false
-	elseif not state.maximized and not state.animating then
-		local size = rootSize()
-		local fitted = Vector2.new(
-			math.min(size.X, vp.X - 16),
-			state.minimized and size.Y or math.min(size.Y, vp.Y - 16)
-		)
-		if fitted ~= size then
-			root.Size = UDim2.fromOffset(fitted.X, fitted.Y)
-		end
-		setRootPos(clampPos(rootPos(), fitted))
+	if alive() then
+		revalidateViewport()
 	end
 end)
 
 ----------------------------------------------------------------------
--- Arrastar e redimensionar
+-- Arrastar e redimensionar (dono único de input)
 ----------------------------------------------------------------------
 
+local function isDragInput(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+-- O dedo dono é o InputObject que começou. Mouse é a exceção: o
+-- InputChanged vem como MouseMovement (outro objeto), então para
+-- mouse aceita movimento e encerra no MouseButton1.
+local function ownerMoved(owner, input)
+	if owner.UserInputType == Enum.UserInputType.Touch then
+		return input == owner
+	end
+	return input.UserInputType == Enum.UserInputType.MouseMovement
+end
+
+local function ownerEnded(owner, input)
+	if owner.UserInputType == Enum.UserInputType.Touch then
+		return input == owner
+	end
+	return input.UserInputType == Enum.UserInputType.MouseButton1
+end
+
+-- onDrag(nil, true, input) captura o estado inicial;
+-- onDrag(delta, false, start, input) move; retornar
+-- { __recapture = true, value = novoStart } recaptura a origem
+-- (arrasto capturado durante animação não salta depois).
 local function makeDraggable(handle, onDrag, onEnd)
-	local dragging = false
+	local owner = nil
 	local dragStart, startValue
+	local controller = {}
+
+	local function endDrag()
+		if not owner then
+			return
+		end
+		owner = nil
+		if inputOwner == controller then
+			inputOwner = nil
+		end
+		dragEnders[endDrag] = nil
+		sinkGameInput(false)
+		if onEnd then
+			onEnd()
+		end
+		if pendingViewport and not state.animating then
+			pendingViewport = false
+			revalidateViewport()
+		end
+	end
+	controller.cancel = endDrag
+	controller.getOwner = function()
+		return owner
+	end
 
 	connect(handle.InputBegan, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
+		if state.closed or owner or inputOwner then
+			return -- segundo dedo (mesmo handle ou outro): ignorado
+		end
+		if isDragInput(input) then
+			owner = input
+			inputOwner = controller
+			dragEnders[endDrag] = true
 			sinkGameInput(true)
 			dragStart = input.Position
-			startValue = onDrag(nil, true)
+			startValue = onDrag(nil, true, nil, input)
 		end
 	end)
 
 	connect(UserInputService.InputChanged, function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-			or input.UserInputType == Enum.UserInputType.Touch) then
+		if owner and ownerMoved(owner, input) then
 			local delta = input.Position - dragStart
-			onDrag(Vector2.new(delta.X, delta.Y), false, startValue)
+			local result = onDrag(Vector2.new(delta.X, delta.Y), false,
+				startValue, input)
+			if type(result) == "table" and result.__recapture then
+				dragStart = input.Position
+				startValue = result.value
+			end
 		end
 	end)
 
 	connect(UserInputService.InputEnded, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			if dragging then
-				dragging = false
-				sinkGameInput(false)
-				if onEnd then
-					onEnd()
-				end
-			end
+		if owner and ownerEnded(owner, input) then
+			endDrag()
 		end
 	end)
+
+	return controller
 end
 
-makeDraggable(dragArea, function(delta, isStart, start)
+makeDraggable(dragArea, function(delta, isStart, start, input)
 	if isStart then
-		return { pos = rootPos(), restored = false }
+		local pos = rootPos()
+		local size = rootSize()
+		return {
+			pos = pos,
+			size = size,
+			inputPos = input.Position,
+			-- fração horizontal do ponto agarrado, para ancorar ao
+			-- sair do maximizado sem pulo
+			grabRatioX = size.X > 0
+				and math.clamp((input.Position.X - pos.X) / size.X, 0, 1) or 0.5,
+			restored = false,
+		}
 	end
 	if state.animating then
-		return
+		if delta.Magnitude < 6 then
+			return
+		end
+		-- Assumir durante a animação: cancela o tween e recaptura a
+		-- origem aqui, senão a janela salta quando a animação acaba.
+		supersedeAnim()
+		local pos = rootPos()
+		local size = rootSize()
+		return {
+			__recapture = true,
+			value = {
+				pos = pos,
+				size = size,
+				inputPos = input.Position,
+				grabRatioX = size.X > 0
+					and math.clamp((input.Position.X - pos.X) / size.X, 0, 1) or 0.5,
+				restored = not state.maximized,
+			},
+		}
 	end
 	if state.maximized then
 		if delta.Magnitude < 6 then
 			return
 		end
-		state.maximized = false
-		setMaximizeIcon("maximize")
-		if updateFloatButton then
-			updateFloatButton()
+		setMaximized(false)
+		local vp = viewportSize()
+		local saved = state.savedSize or computeWindowSize(vp)
+		local height = state.minimized and (CONFIG.TitleBarHeight + 1)
+			or math.min(saved.Y, math.max(vp.Y - 16, math.min(120, vp.Y)))
+		if state.minimized then
+			-- Minimizado+maximizado: mantém só o título, sem body.
+			state.restoredHeight = math.min(saved.Y,
+				math.max(vp.Y - 16, math.min(120, vp.Y)))
 		end
-		root.Size = UDim2.fromOffset(state.savedSize.X, state.savedSize.Y)
-		start.pos = state.savedPosition
+		local width = math.min(saved.X, math.max(vp.X - 16, math.min(120, vp.X)))
+		root.Size = UDim2.fromOffset(width, height)
+		-- Ancora proporcional ao ponto agarrado: o cursor continua
+		-- sobre o mesmo ponto relativo da barra de título.
+		local currentX = start.inputPos.X + delta.X
+		start.pos = Vector2.new(
+			currentX - start.grabRatioX * width,
+			start.pos.Y + delta.Y
+		)
 		start.restored = true
 		updateChrome()
+		setLogicalPos(clampPos(start.pos, rootSize()))
+		return
 	end
-	setRootPos(clampPos(start.pos + delta, rootSize()))
+	setLogicalPos(clampPos(start.pos + delta, rootSize()))
 end)
 
 local sizeIndicatorToken = 0
 local function showSizeIndicator(size)
 	sizeIndicatorToken = sizeIndicatorToken + 1
-	sizeIndicator.Text = string.format("%d × %d", math.floor(size.X + 0.5), math.floor(size.Y + 0.5))
+	sizeIndicator.Text = string.format("%d × %d",
+		math.floor(size.X + 0.5), math.floor(size.Y + 0.5))
 	sizeIndicator.Visible = true
 end
 local function hideSizeIndicatorSoon()
 	local token = sizeIndicatorToken
 	task.delay(0.6, function()
-		if token == sizeIndicatorToken then
+		if token == sizeIndicatorToken and alive() then
 			sizeIndicator.Visible = false
 		end
 	end)
 end
 
 local function makeResizable(handle, axisX, axisY)
-	makeDraggable(handle, function(delta, isStart, startSize)
+	return makeDraggable(handle, function(delta, isStart, startSize)
 		if isStart then
+			if state.animating then
+				-- Resize assume na hora: cancela o tween de maximizar
+				-- em vez de ele vencer o arrasto no fim.
+				supersedeAnim()
+			end
 			if state.maximized then
-				state.maximized = false
-				setMaximizeIcon("maximize")
-				if updateFloatButton then
-					updateFloatButton()
-				end
+				setMaximized(false)
 				updateChrome()
 			end
 			return rootSize()
 		end
-		if state.minimized or state.animating then
+		if state.minimized then
 			return
 		end
 		local vp = viewportSize()
 		local pos = rootPos()
-		local minWidth = math.min(CONFIG.MinWidth, vp.X - 16)
-		local minHeight = math.min(CONFIG.MinHeight, vp.Y - 16)
+		local minWidth = math.min(CONFIG.MinWidth,
+			math.max(vp.X - 16, math.min(120, vp.X)))
+		local minHeight = math.min(CONFIG.MinHeight,
+			math.max(vp.Y - 16, math.min(120, vp.Y)))
 		local maxWidth = math.max(minWidth, vp.X - math.max(pos.X, 0) - 8)
 		local maxHeight = math.max(minHeight, vp.Y - math.max(pos.Y, 0) - 8)
 		local newSize = Vector2.new(
-			axisX and math.clamp(startSize.X + delta.X, minWidth, maxWidth) or startSize.X,
-			axisY and math.clamp(startSize.Y + delta.Y, minHeight, maxHeight) or startSize.Y
+			axisX and math.clamp(startSize.X + delta.X, minWidth, maxWidth)
+				or startSize.X,
+			axisY and math.clamp(startSize.Y + delta.Y, minHeight, maxHeight)
+				or startSize.Y
 		)
 		root.Size = UDim2.fromOffset(newSize.X, newSize.Y)
 		showSizeIndicator(newSize)
 	end, hideSizeIndicatorSoon)
 end
 
-makeResizable(resizeHandle, true, true)
+local cornerController = makeResizable(resizeHandle, true, true)
 makeResizable(resizeEdgeRight, true, false)
 makeResizable(resizeEdgeBottom, false, true)
 
--- Toque duplo no canto volta ao tamanho padrão (posição não muda)
-local lastResizeTap = 0
+-- Toque duplo no canto volta ao tamanho padrão (posição não muda).
+-- Cancela o resize que o segundo toque acabou de começar e zera o
+-- relógio para um terceiro toque não redisparar.
+local lastResizeTap = -10
 connect(resizeHandle.InputBegan, function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1
-		or input.UserInputType == Enum.UserInputType.Touch then
-		local now = os.clock()
-		if now - lastResizeTap < 0.35
-			and not state.minimized and not state.animating then
-			if state.maximized then
-				state.maximized = false
-				setMaximizeIcon("maximize")
-				if updateFloatButton then
-					updateFloatButton()
-				end
-				updateChrome()
-			end
-			local size = computeWindowSize(viewportSize())
-			tween(root, 0.35, {
+	if not isDragInput(input) or state.closed then
+		return
+	end
+	-- Só conta o toque que o resize aceitou (segundo dedo, não).
+	if cornerController.getOwner() ~= input then
+		return
+	end
+	local now = os.clock()
+	if now - lastResizeTap < 0.35
+		and not state.minimized and not state.animating then
+		lastResizeTap = -10
+		cornerController.cancel()
+		if state.maximized then
+			setMaximized(false)
+		end
+		local size = computeWindowSize(viewportSize())
+		local token = beginAnim()
+		task.spawn(function()
+			local t = tween(root, 0.35, {
 				Size = UDim2.fromOffset(size.X, size.Y),
 			})
-			showSizeIndicator(size)
-			hideSizeIndicatorSoon()
-		end
+			waitAnim(t, token)
+			endAnim(token)
+		end)
+		showSizeIndicator(size)
+		hideSizeIndicatorSoon()
+	else
 		lastResizeTap = now
 	end
 end)
@@ -1434,23 +1959,71 @@ create("UIListLayout", {
 	SortOrder = Enum.SortOrder.LayoutOrder,
 }, toastHolder)
 
+layoutToasts = function()
+	local vp = viewportSize()
+	local width = math.min(280, math.max(vp.X - 32, math.min(160, vp.X - 16)))
+	local height = math.min(400, math.max(vp.Y - 32, math.min(160, vp.Y - 16)))
+	toastHolder.Size = UDim2.fromOffset(width, height)
+end
+layoutToasts()
+
 local toastCount = 0
 local activeToasts = {}
 
+local function truncateText(text, maxLength)
+	if #text <= maxLength then
+		return text
+	end
+	local cut = maxLength - 3
+	-- Não corta no meio de um caractere UTF-8 quando dá para saber.
+	local ok, len = pcall(function()
+		return utf8.len(text:sub(1, cut))
+	end)
+	if ok and not len then
+		while cut > 0 and not utf8.len(text:sub(1, cut)) do
+			cut = cut - 1
+		end
+	end
+	return text:sub(1, cut) .. "…"
+end
+
+local function removeToast(toast)
+	for i, other in ipairs(activeToasts) do
+		if other == toast then
+			table.remove(activeToasts, i)
+			break
+		end
+	end
+	if toast.Parent then
+		toast:Destroy()
+	end
+end
+
 local function notify(title, message)
+	if state.closed then
+		return
+	end
+	title = truncateText(title == nil and "Bot" or tostring(title), 60)
+	message = truncateText(message == nil and "" or tostring(message), 240)
+
+	layoutToasts()
 	-- No máximo 4 toasts: o mais antigo sai
 	while #activeToasts >= 4 do
-		local oldest = table.remove(activeToasts, 1)
-		if oldest and oldest.Parent then
-			oldest:Destroy()
-		end
+		removeToast(activeToasts[1])
 	end
 
 	toastCount = toastCount + 1
-	local textSize = TextService:GetTextSize(
-		message, 11, Enum.Font.Gotham, Vector2.new(228, 200)
-	)
-	local height = math.clamp(36 + textSize.Y, 58, 112)
+	local holderWidth = toastHolder.Size.X.Offset
+	local textWidth = math.max(holderWidth - 52, 60)
+	local textHeight = 16
+	pcall(function()
+		textHeight = TextService:GetTextSize(
+			message, 11, Enum.Font.Gotham, Vector2.new(textWidth, 200)
+		).Y
+	end)
+	local vp = viewportSize()
+	local maxToastHeight = math.max(math.min(112, vp.Y - 48), 58)
+	local height = math.clamp(36 + textHeight, 58, maxToastHeight)
 
 	local toast = create("Frame", {
 		Name = "Toast",
@@ -1460,7 +2033,7 @@ local function notify(title, message)
 		BackgroundTransparency = 0.05,
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
-		Active = true,
+		Active = false, -- não bloqueia resize/clique embaixo dele
 		ZIndex = 20,
 	}, toastHolder)
 	corner(toast, 12)
@@ -1480,6 +2053,7 @@ local function notify(title, message)
 	}, toast)
 
 	create("TextLabel", {
+		Name = "ToastTitle",
 		Position = UDim2.fromOffset(18, 8),
 		Size = UDim2.new(1, -28, 0, 18),
 		BackgroundTransparency = 1,
@@ -1493,6 +2067,7 @@ local function notify(title, message)
 	}, toast)
 
 	create("TextLabel", {
+		Name = "ToastMessage",
 		Position = UDim2.fromOffset(18, 27),
 		Size = UDim2.new(1, -28, 0, height - 34),
 		BackgroundTransparency = 1,
@@ -1506,25 +2081,31 @@ local function notify(title, message)
 		ZIndex = 21,
 	}, toast)
 
-	task.spawn(function()
-		tween(toastOffset, 0.38, { PaddingLeft = UDim.new(0, 12) })
-		task.wait(3.2)
-		if not toast.Parent then
+	tween(toastOffset, 0.38, { PaddingLeft = UDim.new(0, 12) })
+	-- Expira só com a janela visível: toast escondido não some sem ver.
+	local remaining = 3.2
+	local function expireStep()
+		if not alive() or not toast.Parent then
 			return
 		end
-		local t = tween(toastOffset, 0.25, { PaddingLeft = UDim.new(0, 24) },
+		if not state.visible then
+			task.delay(0.25, expireStep)
+			return
+		end
+		remaining = remaining - 0.25
+		if remaining > 0 then
+			task.delay(0.25, expireStep)
+			return
+		end
+		tween(toastOffset, 0.25, { PaddingLeft = UDim.new(0, 24) },
 			Enum.EasingStyle.Quint, Enum.EasingDirection.In)
-		if t then
-			t.Completed:Wait()
-		end
-		for i, other in ipairs(activeToasts) do
-			if other == toast then
-				table.remove(activeToasts, i)
-				break
+		task.delay(0.25, function()
+			if alive() then
+				removeToast(toast)
 			end
-		end
-		toast:Destroy()
-	end)
+		end)
+	end
+	task.delay(0.25, expireStep)
 end
 
 ----------------------------------------------------------------------
@@ -1535,15 +2116,18 @@ local Bot = {}
 local tabs = {}
 local activeTab = nil
 
+local layoutPages -- definido abaixo, usado por selectTab
 local function selectTab(tab)
-	if activeTab == tab then
+	if state.closed or activeTab == tab then
 		return
 	end
+	resetHover()
 	local previous = activeTab
 	activeTab = tab
 
 	for _, other in ipairs(tabs) do
 		local isActive = other == tab
+		other.IsActive = isActive
 		tween(other.Button, 0.22, {
 			BackgroundColor3 = isActive and THEME.SurfaceActive or THEME.Surface,
 			BackgroundTransparency = isActive and 0 or 0.45,
@@ -1563,6 +2147,16 @@ local function selectTab(tab)
 	tween(tab.Page, 0.3, {
 		Position = UDim2.fromOffset(0, 0),
 	})
+	if layoutPages then
+		layoutPages(true)
+	end
+end
+
+-- Altura dinâmica simples para label longo: quebra de linha ligada e
+-- card mais alto conforme o tamanho do texto (sem truncar).
+local function estimatedLines(text, charsPerLine)
+	local length = #tostring(text or "")
+	return math.max(1, math.min(3, math.ceil(length / charsPerLine)))
 end
 
 local function newCard(tab, height)
@@ -1583,57 +2177,69 @@ local function newCard(tab, height)
 		tween(card, 0.18, { BackgroundTransparency = 0.02 })
 		tween(cardStroke, 0.18, { Transparency = 0.68 })
 	end)
-	connect(card.MouseLeave, function()
+	local function resetCard()
 		tween(card, 0.18, { BackgroundTransparency = 0.12 })
 		tween(cardStroke, 0.18, { Transparency = 0.88 })
-	end)
+	end
+	connect(card.MouseLeave, resetCard)
+	registerHoverReset(resetCard)
 	return card
 end
 
-local function cardLabel(card, text, widthOffset)
+local function cardLabel(card, text, widthOffset, height)
 	return create("TextLabel", {
+		Name = "CardLabel",
 		Position = UDim2.fromOffset(12, 0),
-		Size = UDim2.new(1, widthOffset or -24, 1, 0),
+		Size = UDim2.new(1, widthOffset or -24, 0, height or card.Size.Y.Offset),
 		BackgroundTransparency = 1,
-		Text = text,
+		Text = tostring(text or ""),
 		TextColor3 = THEME.Text,
 		Font = Enum.Font.GothamMedium,
 		TextSize = 13,
+		TextWrapped = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextYAlignment = Enum.TextYAlignment.Center,
 		ZIndex = 4,
 	}, card)
 end
 
-local function layoutPages()
+local lastPagesWidth = nil
+layoutPages = function(force)
 	-- Coluna central com teto que vale também maximizado. O teto
 	-- antigo (840) era maior que a área de páginas do celular em
 	-- landscape, então na prática nunca limitava os cards.
+	-- Só a aba ativa é ajustada (as outras ajustam ao serem abertas);
+	-- largura em cache evita layout por frame se auto-disparando.
 	local available = pagesHolder.AbsoluteSize.X
-	if available < 10 then
+	if available < 10 or not activeTab then
 		return
 	end
 	local width = math.min(available, CONFIG.MaxContentWidth)
-	for _, tab in ipairs(tabs) do
-		tab.List.Size = UDim2.new(0, width, 1, 0)
+	if not force and lastPagesWidth == width then
+		return
 	end
+	lastPagesWidth = width
+	activeTab.List.Size = UDim2.new(0, width, 1, 0)
 end
-connect(pagesHolder:GetPropertyChangedSignal("AbsoluteSize"), layoutPages)
+connect(pagesHolder:GetPropertyChangedSignal("AbsoluteSize"), function()
+	layoutPages(false)
+end)
 
--- Sidebar proporcional à largura da janela (124-176px): maximizado
--- ela não fica uma tirinha perdida, e na janela padrão não rouba
--- espaço do conteúdo. Roda a cada mudança de tamanho da janela,
--- inclusive durante os tweens de maximizar/restaurar.
-local function layoutBody()
+-- Sidebar proporcional à largura da janela: maximizado ela não fica
+-- uma tirinha perdida, e na janela padrão não rouba espaço do
+-- conteúdo. Largura em cache: sinal de tamanho sem mudança real sai
+-- cedo em vez de refazer layout a cada frame do tween.
+local lastLayoutWidth = nil
+local function layoutBody(force)
 	local windowWidth = root.AbsoluteSize.X
 	if windowWidth < 10 then
 		windowWidth = rootSize().X
 	end
-	local width = math.clamp(
-		math.floor(windowWidth * 0.2),
-		CONFIG.SidebarWidthSmall,
-		CONFIG.SidebarWidthMax
-	)
+	if not force and lastLayoutWidth == windowWidth then
+		return
+	end
+	lastLayoutWidth = windowWidth
+	local width = sidebarWidthFor(windowWidth)
 	sidebar.Size = UDim2.new(0, width, 1, 0)
 	pagesHolder.Position = UDim2.fromOffset(width, 0)
 	pagesHolder.Size = UDim2.new(1, -width, 1, 0)
@@ -1641,11 +2247,28 @@ local function layoutBody()
 		tab.Button.TextSize = width >= 150 and 13 or 11
 	end
 	watermark.Visible = windowWidth >= 520
-	layoutPages()
+	layoutPages(false)
 end
-connect(root:GetPropertyChangedSignal("AbsoluteSize"), layoutBody)
+connect(root:GetPropertyChangedSignal("AbsoluteSize"), function()
+	layoutBody(false)
+end)
 
-function Bot:CreateTab(name)
+local function updateSidebarCanvas()
+	sidebarList.CanvasSize = UDim2.fromOffset(0, #tabs * 44 + 20)
+end
+connect(sidebarLayout:GetPropertyChangedSignal("AbsoluteContentSize"), function()
+	local contentY = sidebarLayout.AbsoluteContentSize.Y
+	if contentY and contentY > 0 then
+		sidebarList.CanvasSize = UDim2.fromOffset(0, contentY + 20)
+	end
+end)
+
+function Bot.CreateTab(a, b)
+	local name = a == Bot and b or a
+	if state.closed then
+		return nil
+	end
+	name = tostring(name or "Aba")
 	local order = #tabs + 1
 
 	local button = create("TextButton", {
@@ -1657,7 +2280,7 @@ function Bot:CreateTab(name)
 		Text = name,
 		TextColor3 = THEME.TextMuted,
 		Font = Enum.Font.GothamBold,
-		TextSize = sidebarWidth == CONFIG.SidebarWidthSmall and 11 or 13,
+		TextSize = sidebar.Size.X.Offset >= 150 and 13 or 11,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		AutoButtonColor = false,
@@ -1722,14 +2345,20 @@ function Bot:CreateTab(name)
 		Page = page,
 		List = list,
 		NextOrder = 0,
+		IsActive = false,
 	}
 
-	function tab:AddLabel(text)
+	function tab.AddLabel(a2, b2)
+		local text = a2 == tab and b2 or a2
+		if state.closed then
+			return nil
+		end
 		tab.NextOrder = tab.NextOrder + 1
+		local lines = estimatedLines(text, 42)
 		local holder = create("Frame", {
 			Name = "Label" .. tab.NextOrder,
 			LayoutOrder = tab.NextOrder,
-			Size = UDim2.new(1, 0, 0, 20),
+			Size = UDim2.new(1, 0, 0, 20 + (lines - 1) * 15),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Active = false,
@@ -1749,19 +2378,30 @@ function Bot:CreateTab(name)
 			Position = UDim2.fromOffset(10, 0),
 			Size = UDim2.new(1, -10, 1, 0),
 			BackgroundTransparency = 1,
-			Text = text,
+			Text = tostring(text or ""),
 			TextColor3 = THEME.TextMuted,
 			Font = Enum.Font.GothamBold,
 			TextSize = 11,
+			TextWrapped = true,
 			TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextYAlignment = Enum.TextYAlignment.Center,
 			ZIndex = 3,
 		}, holder)
 		return holder
 	end
 
-	function tab:AddButton(text, callback)
-		local card = newCard(tab, 40)
+	function tab.AddButton(a2, b2, c2)
+		local text, callback
+		if a2 == tab then
+			text, callback = b2, c2
+		else
+			text, callback = a2, b2
+		end
+		if state.closed then
+			return nil
+		end
+		local lines = estimatedLines(text, 30)
+		local card = newCard(tab, 40 + (lines - 1) * 16)
 		cardLabel(card, text, -96)
 		local btn = create("TextButton", {
 			AnchorPoint = Vector2.new(1, 0.5),
@@ -1785,19 +2425,30 @@ function Bot:CreateTab(name)
 			hoverText = THEME.TextDark,
 		})
 		connect(btn.MouseButton1Click, function()
-			if callback then
+			if callback and not state.closed then
 				task.spawn(callback)
 			end
 		end)
 		return btn
 	end
 
-	function tab:AddToggle(text, default, callback)
-		local card = newCard(tab, 40)
+	function tab.AddToggle(a2, b2, c2, d2)
+		local text, default, callback
+		if a2 == tab then
+			text, default, callback = b2, c2, d2
+		else
+			text, default, callback = a2, b2, c2
+		end
+		if state.closed then
+			return nil
+		end
+		local lines = estimatedLines(text, 32)
+		local card = newCard(tab, 40 + (lines - 1) * 16)
 		cardLabel(card, text, -76)
 		local stateOn = default == true
 
 		local track = create("TextButton", {
+			Name = "ToggleTrack",
 			AnchorPoint = Vector2.new(1, 0.5),
 			Position = UDim2.new(1, -10, 0.5, 0),
 			Size = UDim2.fromOffset(48, 28),
@@ -1832,6 +2483,9 @@ function Bot:CreateTab(name)
 		end
 
 		connect(track.MouseButton1Click, function()
+			if state.closed then
+				return
+			end
 			stateOn = not stateOn
 			render()
 			if callback then
@@ -1839,33 +2493,115 @@ function Bot:CreateTab(name)
 			end
 		end)
 
-		return {
-			Get = function()
-				return stateOn
-			end,
-			Set = function(_, value, fireCallback)
-				stateOn = value == true
-				render()
-				if fireCallback and callback then
-					task.spawn(callback, stateOn)
-				end
-			end,
-		}
+		local obj = {}
+		function obj.Get()
+			return stateOn
+		end
+		function obj.Set(x, y, z)
+			local value, fireCallback
+			if x == obj then
+				value, fireCallback = y, z
+			else
+				value, fireCallback = x, y
+			end
+			if state.closed or value == nil then
+				return
+			end
+			stateOn = value == true
+			render()
+			if fireCallback and callback then
+				task.spawn(callback, stateOn)
+			end
+		end
+		return obj
 	end
 
-	function tab:AddSlider(text, min, max, default, callback)
-		local card = newCard(tab, 58)
-		local label = cardLabel(card, text, -70)
-		label.Size = UDim2.new(1, -70, 0, 30)
+	function tab.AddSlider(...)
+		local args = { ... }
+		if args[1] == tab then
+			table.remove(args, 1)
+		end
+		local text, minValue, maxValue, default, callback, opts =
+			args[1], args[2], args[3], args[4], args[5], args[6]
+		if state.closed then
+			return nil
+		end
 
-		local range = math.max(max - min, 1)
-		local value = math.clamp(default or min, min, max)
+		-- Validação: entrada inválida vira padrão seguro, nunca quebra.
+		local function validNumber(v, fallback)
+			if type(v) ~= "number" or v ~= v
+				or v == math.huge or v == -math.huge then
+				return fallback
+			end
+			return v
+		end
+		minValue = validNumber(minValue, 0)
+		maxValue = validNumber(maxValue, 100)
+		if maxValue < minValue then
+			minValue, maxValue = maxValue, minValue
+		end
+		if maxValue == minValue then
+			maxValue = minValue + 1
+		end
+		local step = 1
+		local decimals = nil
+		local formatFn = nil
+		if type(opts) == "number" then
+			step = opts
+		elseif type(opts) == "table" then
+			step = opts.Step or opts.step or step
+			decimals = opts.Decimals or opts.decimals
+			formatFn = opts.Format or opts.format
+		end
+		step = validNumber(step, 1)
+		if step <= 0 then
+			step = 1
+		end
+		if decimals == nil then
+			if step >= 1 then
+				decimals = 0
+			else
+				decimals = math.max(0, math.min(6,
+					math.ceil(-math.log(step) / math.log(10))))
+			end
+		end
+		decimals = math.clamp(math.floor(validNumber(decimals, 0)), 0, 6)
+
+		local range = maxValue - minValue
+		local function snap(v)
+			v = validNumber(v, minValue)
+			v = math.clamp(v, minValue, maxValue)
+			v = minValue + math.floor((v - minValue) / step + 0.5) * step
+			return math.clamp(v, minValue, maxValue)
+		end
+		local function formatValue(v)
+			if type(formatFn) == "function" then
+				local ok, result = pcall(formatFn, v)
+				if ok and result ~= nil then
+					return tostring(result)
+				end
+			end
+			if decimals > 0 then
+				return string.format("%." .. decimals .. "f", v)
+			end
+			return tostring(math.floor(v + 0.5))
+		end
+
+		local value = snap(default == nil and minValue or default)
+
+		local lines = estimatedLines(text, 30)
+		local extra = (lines - 1) * 16
+		local card = newCard(tab, 58 + extra)
+		local label = cardLabel(card, text, -70, 30 + extra)
+		label.TextYAlignment = Enum.TextYAlignment.Center
+
 		local valueLabel = create("TextLabel", {
+			Name = "SliderValue",
 			AnchorPoint = Vector2.new(1, 0),
 			Position = UDim2.new(1, -12, 0, 0),
-			Size = UDim2.fromOffset(52, 30),
+			Size = UDim2.fromOffset(64, 30 + extra),
 			BackgroundTransparency = 1,
-			Text = tostring(math.floor(value)),
+			Text = formatValue(value),
 			TextColor3 = THEME.Text,
 			Font = Enum.Font.GothamBold,
 			TextSize = 13,
@@ -1875,7 +2611,8 @@ function Bot:CreateTab(name)
 
 		-- Área de clique alta; a trilha visual fica no centro dela
 		local hit = create("TextButton", {
-			Position = UDim2.new(0, 12, 0, 27),
+			Name = "SliderHit",
+			Position = UDim2.new(0, 12, 0, 27 + extra),
 			Size = UDim2.new(1, -24, 0, 28),
 			BackgroundTransparency = 1,
 			Text = "",
@@ -1885,6 +2622,7 @@ function Bot:CreateTab(name)
 		}, card)
 
 		local track = create("Frame", {
+			Name = "SliderTrack",
 			AnchorPoint = Vector2.new(0, 0.5),
 			Position = UDim2.new(0, 0, 0.5, 0),
 			Size = UDim2.new(1, 0, 0, 6),
@@ -1896,7 +2634,7 @@ function Bot:CreateTab(name)
 		corner(track, 3)
 
 		local fill = create("Frame", {
-			Size = UDim2.fromScale((value - min) / range, 1),
+			Size = UDim2.fromScale((value - minValue) / range, 1),
 			BackgroundColor3 = THEME.SurfaceActive,
 			BorderSizePixel = 0,
 			Active = false,
@@ -1906,7 +2644,7 @@ function Bot:CreateTab(name)
 
 		local knob = create("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale((value - min) / range, 0.5),
+			Position = UDim2.fromScale((value - minValue) / range, 0.5),
 			Size = UDim2.fromOffset(14, 14),
 			BackgroundColor3 = THEME.SurfaceActive,
 			BorderSizePixel = 0,
@@ -1916,111 +2654,152 @@ function Bot:CreateTab(name)
 		corner(knob, 7)
 		stroke(knob, 0.55, THEME.TextDark)
 
-		local dragging = false
-
 		local function render()
-			local scale = (value - min) / range
+			local scale = (value - minValue) / range
 			fill.Size = UDim2.fromScale(scale, 1)
 			knob.Position = UDim2.fromScale(scale, 0.5)
-			valueLabel.Text = tostring(value)
+			valueLabel.Text = formatValue(value)
+		end
+
+		local function applyValue(newValue, fireCallback)
+			newValue = snap(newValue)
+			if newValue == value then
+				render()
+				return
+			end
+			value = newValue
+			render()
+			if fireCallback and callback then
+				task.spawn(callback, value)
+			end
 		end
 
 		local function setFromX(x)
 			if track.AbsoluteSize.X <= 0 then
 				return
 			end
-			local alpha = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
-			local newValue = math.floor(min + range * alpha + 0.5)
-			if newValue == value then
+			local alpha = math.clamp(
+				(x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+			applyValue(minValue + range * alpha, true)
+		end
+
+		-- Dono único, igual ao drag da janela: segundo dedo ignorado,
+		-- só o dono move/encerra, foco perdido encerra.
+		local sliderOwner = nil
+		local sliderController = {}
+		local function endSlider()
+			if not sliderOwner then
 				return
 			end
-			value = newValue
-			render()
-			if callback then
-				task.spawn(callback, value)
+			sliderOwner = nil
+			if inputOwner == sliderController then
+				inputOwner = nil
 			end
+			dragEnders[endSlider] = nil
+			sinkGameInput(false)
+			tween(knob, 0.15, { Size = UDim2.fromOffset(14, 14) })
 		end
 
 		connect(hit.InputBegan, function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1
-				or input.UserInputType == Enum.UserInputType.Touch then
-				dragging = true
+			if state.closed or sliderOwner or inputOwner then
+				return
+			end
+			if isDragInput(input) then
+				sliderOwner = input
+				inputOwner = sliderController
+				dragEnders[endSlider] = true
 				sinkGameInput(true)
-				tween(knob, 0.15, { Size = UDim2.fromOffset(18, 18) }, Enum.EasingStyle.Quint)
+				tween(knob, 0.15, { Size = UDim2.fromOffset(18, 18) },
+					Enum.EasingStyle.Quint)
 				setFromX(input.Position.X)
 			end
 		end)
 		connect(UserInputService.InputChanged, function(input)
-			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-				or input.UserInputType == Enum.UserInputType.Touch) then
+			if sliderOwner and ownerMoved(sliderOwner, input) then
 				setFromX(input.Position.X)
 			end
 		end)
 		connect(UserInputService.InputEnded, function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1
-				or input.UserInputType == Enum.UserInputType.Touch then
-				if dragging then
-					dragging = false
-					sinkGameInput(false)
-					tween(knob, 0.15, { Size = UDim2.fromOffset(14, 14) })
-				end
+			if sliderOwner and ownerEnded(sliderOwner, input) then
+				endSlider()
 			end
 		end)
 		connect(hit.MouseEnter, function()
-			if not dragging then
+			if not sliderOwner then
 				tween(knob, 0.15, { Size = UDim2.fromOffset(16, 16) })
 			end
 		end)
-		connect(hit.MouseLeave, function()
-			if not dragging then
+		local function resetKnob()
+			if not sliderOwner then
 				tween(knob, 0.15, { Size = UDim2.fromOffset(14, 14) })
 			end
-		end)
+		end
+		connect(hit.MouseLeave, resetKnob)
+		registerHoverReset(resetKnob)
 
-		return {
-			Get = function()
-				return value
-			end,
-			Set = function(_, newValue, fireCallback)
-				value = math.clamp(math.floor(newValue + 0.5), min, max)
-				render()
-				if fireCallback and callback then
-					task.spawn(callback, value)
-				end
-			end,
-		}
+		local obj = {}
+		function obj.Get()
+			return value
+		end
+		function obj.Set(x, y, z)
+			local newValue, fireCallback
+			if x == obj then
+				newValue, fireCallback = y, z
+			else
+				newValue, fireCallback = x, y
+			end
+			if state.closed or newValue == nil
+				or type(newValue) ~= "number" then
+				return
+			end
+			applyValue(newValue, fireCallback)
+		end
+		return obj
 	end
 
 	connect(button.MouseButton1Click, function()
 		selectTab(tab)
 	end)
 	connect(button.MouseEnter, function()
-		if activeTab ~= tab then
+		if not tab.IsActive then
 			tween(button, 0.18, { BackgroundTransparency = 0.15, TextColor3 = THEME.Text })
 		end
 	end)
-	connect(button.MouseLeave, function()
-		if activeTab ~= tab then
+	local function resetTabButton()
+		if not tab.IsActive then
 			tween(button, 0.18, { BackgroundTransparency = 0.45, TextColor3 = THEME.TextMuted })
 		end
-	end)
+	end
+	connect(button.MouseLeave, resetTabButton)
+	registerHoverReset(resetTabButton)
 	addPressScale(button)
 
 	table.insert(tabs, tab)
-	layoutPages()
+	updateSidebarCanvas()
+	layoutPages(false)
 	return tab
 end
 
-function Bot:Notify(title, message)
+function Bot.Notify(a, b, c)
+	local title, message
+	if a == Bot then
+		title, message = b, c
+	else
+		title, message = a, b
+	end
 	notify(title, message)
 end
 
-function Bot:Toggle()
-	task.spawn(setVisible, not state.visible)
+function Bot.Toggle()
+	if not state.closed then
+		task.spawn(setVisible, not state.visible)
+	end
 end
 
-function Bot:Close()
-	task.spawn(close)
+function Bot.Close()
+	if not state.closed then
+		task.spawn(close)
+	end
 end
 
 ----------------------------------------------------------------------
@@ -2028,48 +2807,54 @@ end
 ----------------------------------------------------------------------
 
 local contentOk, contentErr = pcall(function()
-local homeTab = Bot:CreateTab("Início")
-homeTab:AddLabel("BOT — PAINEL PRINCIPAL")
-homeTab:AddButton("Testar notificação", function()
-	Bot:Notify("Bot", "A UI está funcionando.")
-end)
-homeTab:AddToggle("Exemplo de toggle", false, function(stateOn)
-	Bot:Notify("Toggle", stateOn and "Ativado." or "Desativado.")
-end)
-homeTab:AddSlider("Exemplo de slider", 0, 100, 50, function() end)
+	local homeTab = Bot:CreateTab("Início")
+	homeTab:AddLabel("BOT — PAINEL PRINCIPAL")
+	homeTab:AddButton("Testar notificação", function()
+		Bot:Notify("Bot", "A UI está funcionando.")
+	end)
+	homeTab:AddToggle("Exemplo de toggle", false, function(stateOn)
+		Bot:Notify("Toggle", stateOn and "Ativado." or "Desativado.")
+	end)
+	homeTab:AddSlider("Exemplo de slider", 0, 100, 50, function() end)
 
-local modulesTab = Bot:CreateTab("Módulos")
-modulesTab:AddLabel("MÓDULOS — EM BREVE")
-modulesTab:AddToggle("Módulo exemplo 1", false, function() end)
-modulesTab:AddToggle("Módulo exemplo 2", false, function() end)
-modulesTab:AddToggle("Módulo exemplo 3", false, function() end)
+	local modulesTab = Bot:CreateTab("Módulos")
+	modulesTab:AddLabel("MÓDULOS — EM BREVE")
+	modulesTab:AddToggle("Módulo exemplo 1", false, function() end)
+	modulesTab:AddToggle("Módulo exemplo 2", false, function() end)
+	modulesTab:AddToggle("Módulo exemplo 3", false, function() end)
 
-local settingsTab = Bot:CreateTab("Configurações")
-settingsTab:AddLabel("INTERFACE")
-settingsTab:AddToggle("Sombra da janela", true, function(stateOn)
-	shadowEnabled = stateOn
-	shadowHolder.Visible = stateOn
-	if stateOn and state.visible then
-		setShadowInstant(0)
-		fadeShadow(1, 0.3)
-	end
-end)
-settingsTab:AddSlider("Velocidade das animações (%)", 40, 200, 100, function(value)
-	animSpeed = 100 / value
-end)
-settingsTab:AddButton("Centralizar janela", function()
-	if state.maximized or state.animating then
-		return
-	end
-	local pos = centeredPos(rootSize())
-	tween(root, 0.38, {
-		Position = UDim2.fromOffset(pos.X, pos.Y),
-	})
-end)
+	local settingsTab = Bot:CreateTab("Configurações")
+	settingsTab:AddLabel("INTERFACE")
+	settingsTab:AddToggle("Sombra da janela", true, function(stateOn)
+		shadowEnabled = stateOn
+		shadowHolder.Visible = stateOn
+		if stateOn and state.visible then
+			setShadowInstant(0)
+			fadeShadow(1, 0.3)
+		end
+	end)
+	settingsTab:AddSlider("Velocidade das animações (%)", 40, 200, 100, function(value)
+		animSpeed = 100 / value
+	end)
+	settingsTab:AddButton("Centralizar janela", function()
+		if state.maximized or state.animating or state.closed then
+			return
+		end
+		local pos = centeredPos(rootSize())
+		state.logicalPosition = pos
+		local token = beginAnim()
+		task.spawn(function()
+			local t = tween(root, 0.38, {
+				Position = UDim2.fromOffset(pos.X, pos.Y),
+			})
+			waitAnim(t, token)
+			endAnim(token)
+		end)
+	end)
 
-selectTab(homeTab)
-updateChrome()
-layoutBody()
+	selectTab(homeTab)
+	updateChrome()
+	layoutBody(true)
 end)
 if not contentOk then
 	warn("[Bot] Erro ao montar o conteúdo da UI: " .. tostring(contentErr))
@@ -2077,16 +2862,24 @@ if not contentOk then
 		if tabs[1] then
 			selectTab(tabs[1])
 		end
+		-- Layout mesmo no erro: nada de metade montado.
+		updateChrome()
+		layoutBody(true)
 		Bot:Notify("Bot", "Erro ao montar o conteúdo. Veja o console (F9).")
 	end)
 end
 
 ----------------------------------------------------------------------
--- Animação de abertura
+-- Animação de abertura (token próprio; failsafe só age nela)
 ----------------------------------------------------------------------
 
+openingToken = beginAnim()
+openingPending = true
 task.spawn(function()
 	task.wait(0.05)
+	if animOwner ~= openingToken or not alive() then
+		return
+	end
 	local vp = viewportSize()
 	local fitted = computeWindowSize(vp)
 	if rootSize().X < 50 or rootSize().Y < 50
@@ -2095,21 +2888,29 @@ task.spawn(function()
 	end
 	fadeShadow(1, 0.4)
 	local pos = centeredPos(rootSize())
+	state.logicalPosition = pos
 	local t = tween(root, 0.42, {
 		Position = UDim2.fromOffset(pos.X, pos.Y),
 	})
-	if t then
-		t.Completed:Wait()
+	if not waitAnim(t, openingToken) then
+		return
 	end
-	state.animating = false
+	openingPending = false
+	endAnim(openingToken)
 	Bot:Notify("Bot", "UI " .. CONFIG.Version .. " carregada. RightShift mostra/esconde.")
 end)
 
--- Failsafe: aconteça o que acontecer na abertura, a janela aparece
+-- Failsafe: só age se a abertura ainda for a dona da animação —
+-- nunca limpa animação do usuário nem força visibilidade contra ele.
 task.delay(1, function()
+	if not openingPending or animOwner ~= openingToken then
+		return
+	end
 	if state.closed or not state.visible then
 		return
 	end
+	openingPending = false
+	cancelTweens(root)
 	gui.Enabled = true
 	root.Visible = true
 	if updateFloatButton then
@@ -2117,18 +2918,18 @@ task.delay(1, function()
 	else
 		floatButton.Visible = true
 	end
-	local pos = rootPos()
+	local pos = state.logicalPosition or rootPos()
 	local vp = viewportSize()
 	if pos.X < -rootSize().X + 40 or pos.X > vp.X - 40
 		or pos.Y < 0 or pos.Y > vp.Y - 40 then
-		setRootPos(centeredPos(rootSize()))
+		setLogicalPos(centeredPos(rootSize()))
 	else
-		setRootPos(clampPos(pos, rootSize()))
+		setLogicalPos(clampPos(pos, rootSize()))
 	end
 	if shadowEnabled then
 		setShadowInstant(1)
 	end
-	state.animating = false
+	endAnim(openingToken)
 end)
 
 return Bot
